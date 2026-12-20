@@ -11,17 +11,187 @@ import type {
   TelemetryPacket,
 } from './types';
 
+class NonJsonApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'NonJsonApiError';
+    this.status = status;
+  }
+}
+
+async function parseJsonResponse<T>(res: Response, endpointLabel: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+  const trimmed = rawText.trimStart();
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html');
+
+  if (looksLikeHtml || (!contentType.includes('json') && (trimmed.startsWith('<') || trimmed.length === 0))) {
+    throw new NonJsonApiError(
+      `Live backend API (${endpointLabel}) returned HTML instead of JSON. Restart or wait for the server, then click Retry Live Scan — or use "Scan Local Folder" to analyze files directly.`,
+      res.status,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new NonJsonApiError(
+      `Live backend API (${endpointLabel}) returned an unreadable response (${res.status}).`,
+      res.status,
+    );
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `Request to ${endpointLabel} failed (${res.status})`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+interface LegacyDrivesResponse {
+  os: OperatingSystem;
+  hostname: string;
+  defaultPath: string;
+  drives: Array<{
+    id: string;
+    label: string;
+    mountPath: string;
+    fileSystem: string;
+    totalCapacityBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    kind: 'directory' | 'mount';
+  }>;
+}
+
+function adaptLegacyDrivesResponse(legacy: LegacyDrivesResponse): DevicesResponse {
+  const mounts = legacy.drives.filter((d) => d.kind === 'mount');
+  const quickDirs = legacy.drives
+    .filter((d) => d.kind === 'directory')
+    .map((q) => ({
+      id: q.id,
+      label: q.label,
+      mountPath: q.mountPath,
+      fileSystem: q.fileSystem,
+      totalCapacityBytes: q.totalCapacityBytes,
+      usedBytes: q.usedBytes,
+      freeBytes: q.freeBytes,
+    }));
+
+  const rootMount = mounts.find((m) => m.mountPath === '/') ?? mounts[0];
+  const note =
+    'Connected to a legacy /api/drives backend without hardware SMART or thermal endpoints. Showing real mounted filesystems.';
+
+  const devices = rootMount
+    ? [
+        {
+          id: 'virtual:legacy-host',
+          name: 'Mounted Filesystem Pool',
+          model: legacy.hostname,
+          devicePath: rootMount.mountPath,
+          kind: 'virtual' as const,
+          busType: (rootMount.fileSystem || 'FS').toUpperCase(),
+          isExternal: false,
+          isVirtual: true,
+          serial: null,
+          totalCapacityBytes: rootMount.totalCapacityBytes,
+          usedBytes: rootMount.usedBytes,
+          freeBytes: rootMount.freeBytes,
+          allocatedPercent:
+            rootMount.totalCapacityBytes > 0
+              ? Math.max(0, Math.min(100, (rootMount.usedBytes / rootMount.totalCapacityBytes) * 100))
+              : 0,
+          health: {
+            status: 'unavailable' as const,
+            source: 'none' as const,
+            summary: note,
+            temperatureC: null,
+            wearPercent: null,
+            powerOnHours: null,
+            powerCycles: null,
+            reallocatedSectors: null,
+            uncorrectableErrors: null,
+            mediaErrors: null,
+            hostReadsBytes: null,
+            hostWritesBytes: null,
+            firmware: null,
+          },
+          logicalDrives: mounts.map((m) => ({
+            id: m.id,
+            label: m.label,
+            devicePath: m.mountPath,
+            mountPath: m.mountPath,
+            fileSystem: m.fileSystem,
+            totalCapacityBytes: m.totalCapacityBytes,
+            usedBytes: m.usedBytes,
+            freeBytes: m.freeBytes,
+            allocatedPercent:
+              m.totalCapacityBytes > 0
+                ? Math.max(0, Math.min(100, (m.usedBytes / m.totalCapacityBytes) * 100))
+                : 0,
+            isSystem: m.mountPath === '/',
+            isReadOnly: false,
+          })),
+        },
+      ]
+    : [];
+
+  return {
+    os: legacy.os,
+    hostname: legacy.hostname,
+    kernel: 'unknown',
+    defaultPath: legacy.defaultPath,
+    virtualized: true,
+    sensorNote: note,
+    devices,
+    quickDirs,
+    scannedAt: Date.now(),
+  };
+}
+
 export async function fetchStorageDevices(
   forceRefresh = false,
   signal?: AbortSignal,
 ): Promise<DevicesResponse> {
   const url = forceRefresh ? '/api/devices?refresh=1' : '/api/devices';
-  const res = await fetch(url, { signal });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Failed to detect storage devices (${res.status})`);
+  const res = await fetch(url, {
+    signal,
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+
+  try {
+    return await parseJsonResponse<DevicesResponse>(res, '/api/devices');
+  } catch (primaryErr) {
+    const canFallback =
+      res.status === 404 || primaryErr instanceof NonJsonApiError;
+    if (!canFallback) {
+      throw primaryErr;
+    }
+
+    // Try backwards-compatible /api/drives if running against an older backend
+    try {
+      const legacyRes = await fetch('/api/drives', {
+        signal,
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      const legacyData = await parseJsonResponse<LegacyDrivesResponse>(legacyRes, '/api/drives');
+      return adaptLegacyDrivesResponse(legacyData);
+    } catch {
+      throw primaryErr;
+    }
   }
-  return res.json();
 }
 
 export function subscribeTelemetry(
@@ -50,14 +220,10 @@ export async function runDeviceBenchmark(
 ): Promise<BenchmarkResult> {
   const res = await fetch('/api/benchmark', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ deviceId, mountPath, sizeMb }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || 'Sequential speed benchmark failed');
-  }
-  return res.json();
+  return parseJsonResponse<BenchmarkResult>(res, '/api/benchmark');
 }
 
 export function scanLiveServerPath(
@@ -175,16 +341,10 @@ export async function findServerDuplicates(
 
   const res = await fetch('/api/duplicates', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ files, minSizeBytes }),
   });
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || 'Duplicate scan failed');
-  }
-
-  return res.json();
+  return parseJsonResponse<DuplicatePipelineResult>(res, '/api/duplicates');
 }
 
 export async function executeServerCleanup(
@@ -198,14 +358,10 @@ export async function executeServerCleanup(
 }> {
   const res = await fetch('/api/cleanup', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ targets, mode }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || 'Cleanup request failed');
-  }
-  return res.json();
+  return parseJsonResponse(res, '/api/cleanup');
 }
 
 export async function restoreServerTrash(entryId: string): Promise<{
@@ -214,12 +370,8 @@ export async function restoreServerTrash(entryId: string): Promise<{
 }> {
   const res = await fetch('/api/restore', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ entryId }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || 'Restore request failed');
-  }
-  return res.json();
+  return parseJsonResponse(res, '/api/restore');
 }

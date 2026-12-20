@@ -185,23 +185,31 @@ export default function App() {
     }, undoEntryId ? 6500 : 3400);
   }, []);
 
-  const refreshDevices = useCallback(async (force = false) => {
-    setDevicesLoading(true);
-    try {
-      const data = await fetchStorageDevices(force);
-      setDevicesData(data);
-      setExpandedDeviceIds((prev) => {
-        if (prev.size > 0) return prev;
-        // Auto-expand first physical storage device so logical drives are immediately visible
-        const next = new Set<string>();
-        if (data.devices[0]) next.add(data.devices[0].id);
-        return next;
-      });
-      return data;
-    } finally {
-      setDevicesLoading(false);
-    }
-  }, []);
+  const refreshDevices = useCallback(
+    async (force = false, silentError = false) => {
+      setDevicesLoading(true);
+      try {
+        const data = await fetchStorageDevices(force);
+        setDevicesData(data);
+        setExpandedDeviceIds((prev) => {
+          if (prev.size > 0) return prev;
+          // Auto-expand first physical storage device so logical drives are immediately visible
+          const next = new Set<string>();
+          if (data.devices[0]) next.add(data.devices[0].id);
+          return next;
+        });
+        return data;
+      } catch (err) {
+        if (!silentError) {
+          showToast((err as Error).message || 'Unable to refresh storage devices.');
+        }
+        throw err;
+      } finally {
+        setDevicesLoading(false);
+      }
+    },
+    [showToast],
+  );
 
   const startLiveScan = useCallback(
     async (targetPath: string) => {
@@ -259,7 +267,14 @@ export default function App() {
     setScanning(true);
     setScanError(null);
     try {
-      const data = await refreshDevices(false);
+      let data: DevicesResponse;
+      try {
+        data = await refreshDevices(false, true);
+      } catch {
+        // One brief retry covers a live dev server finishing restart right as the tab loads
+        await new Promise((r) => window.setTimeout(r, 600));
+        data = await refreshDevices(false, true);
+      }
       const firstPath =
         data.defaultPath ||
         data.devices[0]?.logicalDrives[0]?.mountPath ||
@@ -742,7 +757,7 @@ export default function App() {
               </span>
               <button
                 type="button"
-                onClick={() => void refreshDevices(true)}
+                onClick={() => void refreshDevices(true).catch(() => {})}
                 disabled={devicesLoading}
                 title="Refresh storage devices"
                 aria-label="Refresh storage devices"
@@ -1075,7 +1090,7 @@ export default function App() {
                 activeScanPath={volume?.mountPath ?? null}
                 scanning={scanning}
                 isDark={isDark}
-                onRefreshDevices={() => void refreshDevices(true)}
+                onRefreshDevices={() => void refreshDevices(true).catch(() => {})}
                 onScanPath={handleSelectDevicePath}
               />
             )}

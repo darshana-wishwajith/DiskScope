@@ -808,6 +808,11 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
+  app.use('/api', (_req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   // 1. Real physical storage devices (SSD / NVMe / HDD / External / Virtual) + logical drives + SMART health
   app.get('/api/devices', async (req: Request, res: Response) => {
     try {
@@ -1492,6 +1497,11 @@ async function createServer() {
 
     serverTrashRecords.delete(entryId);
     res.json({ restored, errors });
+  });
+
+  // Ensure unmatched /api/* routes always return JSON 404 instead of SPA HTML fallback
+  app.use('/api', (req: Request, res: Response) => {
+    res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
   });
 
   if (process.env.NODE_ENV === 'production') {
