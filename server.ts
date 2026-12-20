@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { checkProtectedPath } from './src/engine/guardrails.ts';
 import type {
@@ -97,6 +97,232 @@ interface DfMount {
   used: number;
   free: number;
   isReadOnly: boolean;
+}
+
+function extractJsonFromOutput(raw: string): string {
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return '';
+  const firstArr = cleaned.indexOf('[');
+  const firstObj = cleaned.indexOf('{');
+  let start = -1;
+  if (firstArr >= 0 && firstObj >= 0) start = Math.min(firstArr, firstObj);
+  else start = Math.max(firstArr, firstObj);
+  if (start < 0) return '';
+  return cleaned.slice(start);
+}
+
+interface WinPerfSample {
+  timestamp: number;
+  disks: Array<{
+    name: string;
+    readBps: number;
+    writeBps: number;
+    readIops: number;
+    writeIops: number;
+  }>;
+  temps: Record<string, number>;
+}
+
+// Single persistent PowerShell process on Windows for low-CPU, real-time per-disk throughput & temperature
+class WindowsTelemetryCollector {
+  private proc: ChildProcess | null = null;
+  private subscribers = 0;
+  private buffer = '';
+  private latest: WinPerfSample | null = null;
+  private listeners = new Set<(sample: WinPerfSample) => void>();
+  private cleanupRegistered = false;
+
+  subscribe(cb: (sample: WinPerfSample) => void): () => void {
+    this.subscribers++;
+    this.listeners.add(cb);
+    if (!this.proc) this.start();
+    if (!this.cleanupRegistered) {
+      this.cleanupRegistered = true;
+      process.once('exit', () => this.stop());
+    }
+    return () => {
+      this.subscribers = Math.max(0, this.subscribers - 1);
+      this.listeners.delete(cb);
+      if (this.subscribers === 0) this.stop();
+    };
+  }
+
+  getLatest(): WinPerfSample | null {
+    return this.latest;
+  }
+
+  private start() {
+    if (this.proc || getHostOS() !== 'windows') return;
+    const script = `
+      $ErrorActionPreference = 'SilentlyContinue'
+      [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+      $tick = 0
+      $cachedTemps = @{}
+      while ($true) {
+        $disks = @(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | ForEach-Object {
+          @{
+            name = [string]$_.Name
+            r = [double]$_.DiskReadBytesPersec
+            w = [double]$_.DiskWriteBytesPersec
+            ri = [double]$_.DiskReadsPersec
+            wi = [double]$_.DiskWritesPersec
+          }
+        })
+        if (($tick % 10) -eq 0) {
+          $newTemps = @{}
+          foreach ($pd in @(Get-PhysicalDisk)) {
+            $rel = $null
+            try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction SilentlyContinue } catch {}
+            if ($rel -and $rel.Temperature -gt 0 -and $rel.Temperature -lt 150) {
+              $newTemps[[string]$pd.DeviceId] = [int]$rel.Temperature
+            }
+          }
+          $cachedTemps = $newTemps
+        }
+        $tick++
+        $out = @{
+          ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          disks = $disks
+          temps = $cachedTemps
+        } | ConvertTo-Json -Compress -Depth 4
+        Write-Output $out
+        Start-Sleep -Milliseconds 1000
+      }
+    `;
+    try {
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      this.proc = child;
+      this.buffer = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        this.buffer += chunk;
+        const lines = this.buffer.split(/\r?\n/);
+        this.buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const jsonStr = extractJsonFromOutput(line);
+          if (!jsonStr) continue;
+          try {
+            const parsed = JSON.parse(jsonStr);
+            const sample: WinPerfSample = {
+              timestamp: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
+              disks: (Array.isArray(parsed.disks) ? parsed.disks : parsed.disks ? [parsed.disks] : []).map(
+                (d: { name?: string; r?: number; w?: number; ri?: number; wi?: number }) => ({
+                  name: String(d?.name ?? ''),
+                  readBps: Math.max(0, Number(d?.r) || 0),
+                  writeBps: Math.max(0, Number(d?.w) || 0),
+                  readIops: Math.max(0, Number(d?.ri) || 0),
+                  writeIops: Math.max(0, Number(d?.wi) || 0),
+                }),
+              ),
+              temps: parsed.temps && typeof parsed.temps === 'object' ? parsed.temps : {},
+            };
+            this.latest = sample;
+            for (const fn of this.listeners) fn(sample);
+          } catch {
+            // Skip malformed line
+          }
+        }
+      });
+      child.on('exit', () => {
+        if (this.proc === child) this.proc = null;
+      });
+      child.on('error', () => {
+        if (this.proc === child) this.proc = null;
+      });
+    } catch {
+      this.proc = null;
+    }
+  }
+
+  private stop() {
+    if (!this.proc) return;
+    try {
+      this.proc.kill();
+    } catch {
+      // Ignore
+    }
+    this.proc = null;
+    this.buffer = '';
+  }
+}
+
+const windowsTelemetry = new WindowsTelemetryCollector();
+
+async function probeWindowsSmartCtl(diskIndex: string): Promise<SmartHealthInfo | null> {
+  if (!/^\d+$/.test(diskIndex)) return null;
+  try {
+    const { stdout } = await execFileAsync('smartctl', ['-j', '-H', '-A', '-i', `/dev/pd${diskIndex}`], {
+      timeout: 3500,
+      windowsHide: true,
+    });
+    const jsonStr = extractJsonFromOutput(stdout);
+    if (!jsonStr) return null;
+    const j = JSON.parse(jsonStr);
+    const passed = j?.smart_status?.passed;
+    const temp = typeof j?.temperature?.current === 'number' && j.temperature.current > 0 ? j.temperature.current : null;
+    const nvmeLog = j?.nvme_smart_health_information_log;
+    const wear = typeof nvmeLog?.percentage_used === 'number' ? nvmeLog.percentage_used : null;
+    const poh =
+      typeof j?.power_on_time?.hours === 'number'
+        ? j.power_on_time.hours
+        : typeof nvmeLog?.power_on_hours === 'number'
+          ? nvmeLog.power_on_hours
+          : null;
+    const cycles =
+      typeof j?.power_cycle_count === 'number'
+        ? j.power_cycle_count
+        : typeof nvmeLog?.power_cycles === 'number'
+          ? nvmeLog.power_cycles
+          : null;
+    const mediaErrors = typeof nvmeLog?.media_errors === 'number' ? nvmeLog.media_errors : null;
+    let realloc: number | null = null;
+    let uncorr: number | null = null;
+    if (Array.isArray(j?.ata_smart_attributes?.table)) {
+      for (const a of j.ata_smart_attributes.table) {
+        if (a?.id === 5 && typeof a?.raw?.value === 'number') realloc = a.raw.value;
+        if ((a?.id === 187 || a?.id === 198) && typeof a?.raw?.value === 'number') {
+          uncorr = (uncorr ?? 0) + a.raw.value;
+        }
+      }
+    }
+    if (passed === undefined && temp === null && wear === null && poh === null) return null;
+    const status: HealthStatus =
+      passed === false
+        ? 'critical'
+        : (realloc ?? 0) > 0 || (mediaErrors ?? 0) > 0 || (wear ?? 0) >= 90 || (temp ?? 0) >= 65
+          ? 'warning'
+          : passed === true
+            ? 'healthy'
+            : 'unavailable';
+    return {
+      status,
+      source: 'smartctl',
+      summary:
+        status === 'healthy'
+          ? 'SMART self-assessment passed (smartctl)'
+          : status === 'warning'
+            ? 'Warning threshold reached on SMART attributes'
+            : status === 'critical'
+              ? 'SMART reported imminent failure — back up immediately'
+              : 'SMART telemetry read via smartctl',
+      temperatureC: temp,
+      wearPercent: wear,
+      powerOnHours: poh,
+      powerCycles: cycles,
+      reallocatedSectors: realloc,
+      uncorrectableErrors: uncorr,
+      mediaErrors,
+      hostReadsBytes: typeof nvmeLog?.data_units_read === 'number' ? nvmeLog.data_units_read * 512_000 : null,
+      hostWritesBytes: typeof nvmeLog?.data_units_written === 'number' ? nvmeLog.data_units_written * 512_000 : null,
+      firmware: typeof j?.firmware_version === 'string' ? j.firmware_version : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function readProcMountsFallback(): Promise<DfMount[]> {
@@ -448,72 +674,135 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
   let sensorNote: string | null = null;
 
   if (hostOs === 'windows') {
+    const mappedLetters = new Set<string>();
     try {
       const psScript = `
         $ErrorActionPreference = 'SilentlyContinue'
-        $disks = @(Get-PhysicalDisk | ForEach-Object {
-          $d = $_
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+        # Build physical disk lookup from Get-PhysicalDisk (provides SSD/HDD MediaType & BusType & SMART)
+        $physMap = @{}
+        foreach ($pd in @(Get-PhysicalDisk)) {
           $rel = $null
-          try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $d -ErrorAction SilentlyContinue } catch {}
-          $parts = @()
-          try {
-            $diskNum = $null
-            if ($d.DeviceId -match '^\\d+$') { $diskNum = [uint32]$d.DeviceId }
-            $diskObj = if ($null -ne $diskNum) { Get-Disk -Number $diskNum -ErrorAction SilentlyContinue } else { $null }
-            if ($diskObj) {
-              $parts = @(Get-Partition -DiskNumber $diskObj.Number -ErrorAction SilentlyContinue | ForEach-Object {
-                $vol = $_ | Get-Volume -ErrorAction SilentlyContinue
-                if ($vol -and $vol.DriveLetter) {
-                  [PSCustomObject]@{
-                    Letter = [string]$vol.DriveLetter
-                    Label = [string]$vol.FileSystemLabel
-                    FileSystem = [string]$vol.FileSystem
-                    Size = [int64]$vol.Size
-                    Free = [int64]$vol.SizeRemaining
-                  }
-                }
-              })
-            }
-          } catch {}
-          [PSCustomObject]@{
-            DeviceId = [string]$d.DeviceId
-            FriendlyName = [string]$d.FriendlyName
-            MediaType = [string]$d.MediaType
-            BusType = [string]$d.BusType
-            Size = [int64]$d.Size
-            Serial = [string]$d.SerialNumber
-            Firmware = [string]$d.FirmwareVersion
-            HealthStatus = [string]$d.HealthStatus
-            Temp = if ($rel -and $rel.Temperature -gt 0) { [int]$rel.Temperature } else { $null }
+          try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction SilentlyContinue } catch {}
+          $key = [string]$pd.DeviceId
+          $physMap[$key] = @{
+            FriendlyName = [string]$pd.FriendlyName
+            MediaType = [string]$pd.MediaType
+            BusType = [string]$pd.BusType
+            Size = [int64]$pd.Size
+            Serial = [string]$pd.SerialNumber
+            Firmware = [string]$pd.FirmwareVersion
+            HealthStatus = [string]$pd.HealthStatus
+            Temp = if ($rel -and $rel.Temperature -gt 0 -and $rel.Temperature -lt 150) { [int]$rel.Temperature } else { $null }
             Wear = if ($rel -and $null -ne $rel.Wear) { [int]$rel.Wear } else { $null }
             PowerOnHours = if ($rel -and $null -ne $rel.PowerOnHours) { [int64]$rel.PowerOnHours } else { $null }
             ReadErr = if ($rel -and $null -ne $rel.ReadErrorsUncorrected) { [int64]$rel.ReadErrorsUncorrected } else { $null }
             WriteErr = if ($rel -and $null -ne $rel.WriteErrorsUncorrected) { [int64]$rel.WriteErrorsUncorrected } else { $null }
+          }
+        }
+
+        # Enumerate ALL disks via Win32_DiskDrive (works without admin rights, includes USB/SD/external)
+        $disks = @()
+        $cimDisks = @(Get-CimInstance Win32_DiskDrive)
+        foreach ($cd in $cimDisks) {
+          $idx = [string]$cd.Index
+          $meta = $physMap[$idx]
+          $parts = @()
+          foreach ($dp in @(Get-CimAssociatedInstance -InputObject $cd -ResultClassName Win32_DiskPartition)) {
+            foreach ($ld in @(Get-CimAssociatedInstance -InputObject $dp -ResultClassName Win32_LogicalDisk)) {
+              if ($ld -and $ld.DeviceID) {
+                $parts += [PSCustomObject]@{
+                  Letter = ([string]$ld.DeviceID).TrimEnd(':')
+                  Label = [string]$ld.VolumeName
+                  FileSystem = [string]$ld.FileSystem
+                  Size = [int64]$ld.Size
+                  Free = [int64]$ld.FreeSpace
+                  DriveType = [int]$ld.DriveType
+                }
+              }
+            }
+          }
+
+          # Fallback: match partitions via Get-Partition if CIM association returned empty
+          if ($parts.Count -eq 0 -and $idx -match '^\\d+$') {
+            foreach ($pt in @(Get-Partition -DiskNumber ([uint32]$idx) -ErrorAction SilentlyContinue)) {
+              $vol = $pt | Get-Volume -ErrorAction SilentlyContinue
+              if ($vol -and $vol.DriveLetter) {
+                $parts += [PSCustomObject]@{
+                  Letter = [string]$vol.DriveLetter
+                  Label = [string]$vol.FileSystemLabel
+                  FileSystem = [string]$vol.FileSystem
+                  Size = [int64]$vol.Size
+                  Free = [int64]$vol.SizeRemaining
+                  DriveType = 3
+                }
+              }
+            }
+          }
+
+          $disks += [PSCustomObject]@{
+            DeviceId = $idx
+            FriendlyName = if ($meta -and $meta.FriendlyName) { $meta.FriendlyName } else { [string]$cd.Model }
+            InterfaceType = [string]$cd.InterfaceType
+            CimMediaType = [string]$cd.MediaType
+            MediaType = if ($meta -and $meta.MediaType) { $meta.MediaType } else { [string]$cd.MediaType }
+            BusType = if ($meta -and $meta.BusType) { $meta.BusType } else { [string]$cd.InterfaceType }
+            Size = if ($meta -and $meta.Size -gt 0) { $meta.Size } else { [int64]$cd.Size }
+            Serial = if ($meta -and $meta.Serial) { $meta.Serial } else { [string]$cd.SerialNumber }
+            Firmware = if ($meta -and $meta.Firmware) { $meta.Firmware } else { [string]$cd.FirmwareRevision }
+            HealthStatus = if ($meta -and $meta.HealthStatus) { $meta.HealthStatus } else { [string]$cd.Status }
+            Temp = if ($meta) { $meta.Temp } else { $null }
+            Wear = if ($meta) { $meta.Wear } else { $null }
+            PowerOnHours = if ($meta) { $meta.PowerOnHours } else { $null }
+            ReadErr = if ($meta) { $meta.ReadErr } else { $null }
+            WriteErr = if ($meta) { $meta.WriteErr } else { $null }
             Partitions = @($parts)
           }
+        }
+
+        # Also return ALL logical disks (fixed, removable USB/SD, network) so none are ever missed
+        $logicalAll = @(Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DriveType -in 2,3,4 -and $_.Size -gt 0 } | ForEach-Object {
+          [PSCustomObject]@{
+            Letter = ([string]$_.DeviceID).TrimEnd(':')
+            Label = [string]$_.VolumeName
+            FileSystem = [string]$_.FileSystem
+            Size = [int64]$_.Size
+            Free = [int64]$_.FreeSpace
+            DriveType = [int]$_.DriveType
+          }
         })
-        ConvertTo-Json -InputObject $disks -Depth 5 -Compress
+
+        ConvertTo-Json -InputObject @{ disks = $disks; logical = $logicalAll } -Depth 6 -Compress
       `;
       const { stdout } = await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
         { timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       );
-      const parsed = JSON.parse(stdout || '[]');
-      const list = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-      const mappedLetters = new Set<string>();
+      const jsonStr = extractJsonFromOutput(stdout);
+      const root = jsonStr ? JSON.parse(jsonStr) : { disks: [], logical: [] };
+      const list = Array.isArray(root?.disks) ? root.disks : root?.disks ? [root.disks] : [];
+      const allLogical = Array.isArray(root?.logical)
+        ? root.logical
+        : root?.logical
+          ? [root.logical]
+          : [];
+
       for (const d of list) {
-        if (!d?.FriendlyName) continue;
-        const bus = String(d.BusType || 'SATA');
-        const media = String(d.MediaType || 'Unspecified');
-        const isExternal = /usb|thunderbolt|sd|mmc/i.test(bus);
+        if (!d?.FriendlyName && !d?.DeviceId) continue;
+        const devIdx = String(d.DeviceId ?? devices.length);
+        const bus = String(d.BusType || d.InterfaceType || 'SATA');
+        const media = String(d.MediaType || d.CimMediaType || 'Unspecified');
+        const rawName = String(d.FriendlyName || `Disk ${devIdx}`).trim();
+        const isExternal = /usb|thunderbolt|sd|mmc|removable|external/i.test(`${bus} ${media} ${d.InterfaceType ?? ''}`);
         const kind: DriveType = isExternal
           ? 'external'
-          : /nvme/i.test(bus)
+          : /nvme/i.test(`${bus} ${rawName}`)
             ? 'nvme'
-            : /ssd/i.test(media)
+            : /ssd|solid state/i.test(`${media} ${rawName}`)
               ? 'ssd'
-              : /hdd/i.test(media)
+              : /hdd|hard disk|fixed hard/i.test(media) && !/ssd|nvme/i.test(rawName)
                 ? 'hdd'
                 : 'ssd';
 
@@ -525,17 +814,17 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         const logicalDrives: LogicalDriveInfo[] = [];
         for (const p of rawParts as Array<{ Letter?: string; Label?: string; FileSystem?: string; Size?: number; Free?: number }>) {
           const letter = String(p?.Letter || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
-          if (!letter) continue;
+          if (!letter || mappedLetters.has(letter)) continue;
           mappedLetters.add(letter);
           const total = Number(p.Size || 0);
           const free = Number(p.Free || 0);
           const used = Math.max(0, total - free);
-          const root = `${letter}:\\`;
+          const driveRoot = `${letter}:\\`;
           logicalDrives.push({
             id: `win:${letter}`,
             label: p.Label ? `${p.Label} (${letter}:)` : `Local Disk (${letter}:)`,
-            devicePath: root,
-            mountPath: root,
+            devicePath: driveRoot,
+            mountPath: driveRoot,
             fileSystem: p.FileSystem || 'NTFS',
             totalCapacityBytes: total,
             usedBytes: used,
@@ -550,118 +839,147 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         const usedCap = logicalDrives.reduce((s, l) => s + l.usedBytes, 0);
         const freeCap = logicalDrives.reduce((s, l) => s + l.freeBytes, 0);
         const hs = String(d.HealthStatus || '').toLowerCase();
-        const healthStatus: HealthStatus =
-          hs === 'healthy' ? 'healthy' : hs === 'warning' ? 'warning' : hs === 'unhealthy' ? 'critical' : 'unavailable';
+        let healthStatus: HealthStatus =
+          hs === 'healthy' || hs === 'ok'
+            ? 'healthy'
+            : hs === 'warning' || hs === 'degraded'
+              ? 'warning'
+              : hs === 'unhealthy' || hs === 'pred fail' || hs === 'error'
+                ? 'critical'
+                : 'unavailable';
         const tempC = typeof d.Temp === 'number' && d.Temp > 0 ? d.Temp : null;
 
+        let health: SmartHealthInfo = {
+          status: healthStatus,
+          source: 'powershell',
+          summary:
+            healthStatus === 'healthy'
+              ? tempC === null
+                ? 'Windows reported Healthy. Run terminal as Administrator (or install smartctl) for temperature, wear %, and power-on hours.'
+                : 'Windows Storage SMART telemetry active'
+              : healthStatus === 'warning'
+                ? 'Windows Storage reported Warning'
+                : healthStatus === 'critical'
+                  ? 'Windows Storage reported Unhealthy'
+                  : 'Health status unavailable (run as Administrator or install smartctl)',
+          temperatureC: tempC,
+          wearPercent: typeof d.Wear === 'number' ? d.Wear : null,
+          powerOnHours: typeof d.PowerOnHours === 'number' ? d.PowerOnHours : null,
+          powerCycles: null,
+          reallocatedSectors: null,
+          uncorrectableErrors:
+            typeof d.ReadErr === 'number' || typeof d.WriteErr === 'number'
+              ? (d.ReadErr || 0) + (d.WriteErr || 0)
+              : null,
+          mediaErrors: null,
+          hostReadsBytes: null,
+          hostWritesBytes: null,
+          firmware: typeof d.Firmware === 'string' && d.Firmware.trim() ? d.Firmware.trim() : null,
+        };
+
+        // Optional smartctl enrichment on Windows when temp or SMART details are missing
+        if (health.temperatureC === null || health.powerOnHours === null) {
+          const smart = await probeWindowsSmartCtl(devIdx);
+          if (smart) {
+            health = {
+              ...health,
+              ...smart,
+              status: smart.status !== 'unavailable' ? smart.status : health.status,
+              temperatureC: smart.temperatureC ?? health.temperatureC,
+              wearPercent: smart.wearPercent ?? health.wearPercent,
+              firmware: smart.firmware ?? health.firmware,
+            };
+          }
+        }
+
         devices.push({
-          id: `phys:${d.DeviceId}`,
-          name: d.FriendlyName,
-          model: d.FriendlyName,
-          devicePath: `\\\\.\\PhysicalDrive${d.DeviceId}`,
+          id: `phys:${devIdx}`,
+          name: rawName,
+          model: rawName,
+          devicePath: `\\\\.\\PhysicalDrive${devIdx}`,
           kind,
-          busType: bus,
+          busType: bus.toUpperCase(),
           isExternal,
           isVirtual: false,
-          serial: d.Serial?.trim() || null,
+          serial: typeof d.Serial === 'string' && d.Serial.trim() ? d.Serial.trim() : null,
           totalCapacityBytes: totalCap,
           usedBytes: usedCap,
           freeBytes: freeCap,
           allocatedPercent: calcPct(usedCap, totalCap),
-          health: {
-            status: healthStatus,
-            source: 'powershell',
-            summary:
-              healthStatus === 'healthy'
-                ? tempC === null
-                  ? 'Windows Storage reported Healthy (run as Administrator for temperature/wear SMART counters)'
-                  : 'Windows Storage reported Healthy'
-                : healthStatus === 'warning'
-                  ? 'Windows Storage reported Warning'
-                  : healthStatus === 'critical'
-                    ? 'Windows Storage reported Unhealthy'
-                    : 'Health status unavailable',
-            temperatureC: tempC,
-            wearPercent: typeof d.Wear === 'number' ? d.Wear : null,
-            powerOnHours: typeof d.PowerOnHours === 'number' ? d.PowerOnHours : null,
-            powerCycles: null,
-            reallocatedSectors: null,
-            uncorrectableErrors:
-              typeof d.ReadErr === 'number' || typeof d.WriteErr === 'number'
-                ? (d.ReadErr || 0) + (d.WriteErr || 0)
-                : null,
-            mediaErrors: null,
-            hostReadsBytes: null,
-            hostWritesBytes: null,
-            firmware: d.Firmware?.trim() || null,
-          },
+          health,
           logicalDrives,
         });
       }
 
-      // Attach any Windows drive letters not mapped by Get-Disk (e.g., non-admin USB drives)
-      if (devices.length > 0) {
-        const extraLogical: LogicalDriveInfo[] = [];
-        for (let code = 65; code <= 90; code++) {
-          const letter = String.fromCharCode(code);
-          if (mappedLetters.has(letter)) continue;
-          const root = `${letter}:\\`;
-          const fsBytes = await getStatFsBytes(root);
-          if (!fsBytes || fsBytes.total <= 0) continue;
-          extraLogical.push({
-            id: `win:${letter}`,
-            label: `Local Disk (${letter}:)`,
-            devicePath: root,
-            mountPath: root,
-            fileSystem: 'NTFS',
-            totalCapacityBytes: fsBytes.total,
-            usedBytes: fsBytes.used,
-            freeBytes: fsBytes.free,
-            allocatedPercent: calcPct(fsBytes.used, fsBytes.total),
-            isSystem: letter === 'C',
-            isReadOnly: false,
-          });
-        }
-        if (extraLogical.length > 0) {
-          const totalCap = extraLogical.reduce((s, l) => s + l.totalCapacityBytes, 0);
-          const usedCap = extraLogical.reduce((s, l) => s + l.usedBytes, 0);
-          const freeCap = extraLogical.reduce((s, l) => s + l.freeBytes, 0);
-          devices.push({
-            id: 'phys:win-extra',
-            name: 'Additional Windows Volumes',
-            model: os.hostname(),
-            devicePath: extraLogical[0].mountPath,
-            kind: 'external',
-            busType: 'VOLUME',
-            isExternal: true,
-            isVirtual: false,
-            serial: null,
-            totalCapacityBytes: totalCap,
-            usedBytes: usedCap,
-            freeBytes: freeCap,
-            allocatedPercent: calcPct(usedCap, totalCap),
-            health: emptyHealth('Unmapped volume (run as Administrator for controller & SMART details).'),
-            logicalDrives: extraLogical,
-          });
-        }
+      // Attach any unmapped real Win32_LogicalDisk volumes (USB/SD/virtual/network) with true filesystem & label
+      const unmapped = allLogical.filter((l: { Letter?: string }) => {
+        const letter = String(l?.Letter || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
+        return letter && !mappedLetters.has(letter);
+      });
+      for (const l of unmapped as Array<{ Letter: string; Label?: string; FileSystem?: string; Size?: number; Free?: number; DriveType?: number }>) {
+        const letter = String(l.Letter).replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
+        mappedLetters.add(letter);
+        const total = Number(l.Size || 0);
+        const free = Number(l.Free || 0);
+        const used = Math.max(0, total - free);
+        const driveRoot = `${letter}:\\`;
+        const isRemovable = l.DriveType === 2;
+        const isNetwork = l.DriveType === 4;
+        const label = l.Label ? `${l.Label} (${letter}:)` : isNetwork ? `Network Drive (${letter}:)` : isRemovable ? `Removable Drive (${letter}:)` : `Local Disk (${letter}:)`;
+        devices.push({
+          id: `vol:${letter}`,
+          name: label,
+          model: isNetwork ? 'Network share' : isRemovable ? 'Removable volume' : 'Logical volume',
+          devicePath: driveRoot,
+          kind: isRemovable || isNetwork ? 'external' : 'ssd',
+          busType: isNetwork ? 'SMB' : isRemovable ? 'USB' : (l.FileSystem || 'NTFS').toUpperCase(),
+          isExternal: isRemovable || isNetwork,
+          isVirtual: isNetwork,
+          serial: null,
+          totalCapacityBytes: total,
+          usedBytes: used,
+          freeBytes: free,
+          allocatedPercent: calcPct(used, total),
+          health: emptyHealth('SMART telemetry is not exposed for this logical/removable volume.'),
+          logicalDrives: [
+            {
+              id: `win:${letter}`,
+              label,
+              devicePath: driveRoot,
+              mountPath: driveRoot,
+              fileSystem: l.FileSystem || 'Unknown',
+              totalCapacityBytes: total,
+              usedBytes: used,
+              freeBytes: free,
+              allocatedPercent: calcPct(used, total),
+              isSystem: letter === 'C',
+              isReadOnly: false,
+            },
+          ],
+        });
+      }
+
+      if (devices.length > 0 && devices.every((d) => d.health.temperatureC === null)) {
+        sensorNote =
+          'Disk temperature & NVMe/SATA wear counters require running your terminal/app as Administrator on Windows (or installing smartmontools). Capacity, health status, and live read/write speeds are active.';
       }
     } catch {
-      sensorNote = 'Unable to query Windows physical disk cmdlets; showing mounted volumes only.';
+      sensorNote = 'Unable to query Windows disk cmdlets; falling back to drive-letter detection.';
     }
 
-    // Fallback: enumerate real Windows drive letters via statfs / PSDrive if physical disk query returned nothing
+    // Last-resort fallback: enumerate real Windows drive letters via statfs
     if (devices.length === 0) {
       const logicalDrives: LogicalDriveInfo[] = [];
       for (let code = 65; code <= 90; code++) {
         const letter = String.fromCharCode(code);
-        const root = `${letter}:\\`;
-        const fsBytes = await getStatFsBytes(root);
+        const driveRoot = `${letter}:\\`;
+        const fsBytes = await getStatFsBytes(driveRoot);
         if (!fsBytes || fsBytes.total <= 0) continue;
         logicalDrives.push({
           id: `win:${letter}`,
           label: `Local Disk (${letter}:)`,
-          devicePath: root,
-          mountPath: root,
+          devicePath: driveRoot,
+          mountPath: driveRoot,
           fileSystem: 'NTFS',
           totalCapacityBytes: fsBytes.total,
           usedBytes: fsBytes.used,
@@ -1110,6 +1428,9 @@ async function createServer() {
     let prevAppIo = { ...ioTracker };
     let prevTime = performance.now();
 
+    const unsubscribeWin =
+      getHostOS() === 'windows' ? windowsTelemetry.subscribe(() => {}) : null;
+
     let ticking = false;
     const tick = async () => {
       if (closed || res.writableEnded || ticking) return;
@@ -1163,46 +1484,60 @@ async function createServer() {
           prevDiskstats = cur;
         }
       } else if (getHostOS() === 'windows') {
-        try {
-          const { stdout } = await execFileAsync(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-ExecutionPolicy',
-              'Bypass',
-              '-Command',
-              `Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' } | Select-Object DiskReadBytesPersec,DiskWriteBytesPersec,DiskReadsPersec,DiskWritesPersec | ConvertTo-Json -Compress`,
-            ],
-            { timeout: 2500, windowsHide: true },
-          );
-          const perf = JSON.parse(stdout || '{}');
-          if (perf && typeof perf.DiskReadBytesPersec === 'number') {
-            source = 'diskstats';
-            totalReadBps = Math.max(0, Number(perf.DiskReadBytesPersec) || 0);
-            totalWriteBps = Math.max(0, Number(perf.DiskWriteBytesPersec) || 0);
-            totalReadIops = Math.max(0, Number(perf.DiskReadsPersec) || 0);
-            totalWriteIops = Math.max(0, Number(perf.DiskWritesPersec) || 0);
+        const sample = windowsTelemetry.getLatest();
+        if (sample && sample.disks.length > 0) {
+          source = 'diskstats';
+          const totalEntry = sample.disks.find((d) => d.name === '_Total');
+          if (totalEntry) {
+            totalReadBps = totalEntry.readBps;
+            totalWriteBps = totalEntry.writeBps;
+            totalReadIops = totalEntry.readIops;
+            totalWriteIops = totalEntry.writeIops;
           }
-        } catch {
-          // Fall back to app I/O deltas below
-        }
-        if (source === 'unavailable') {
+          for (const d of currentDev.devices) {
+            const idxMatch = d.id.match(/^phys:(\d+)$/);
+            const idx = idxMatch ? idxMatch[1] : null;
+            const diskEntry = idx
+              ? sample.disks.find((entry) => new RegExp(`^${idx}\\b`).test(entry.name))
+              : undefined;
+            const rBps = diskEntry?.readBps ?? 0;
+            const wBps = diskEntry?.writeBps ?? 0;
+            const rIops = diskEntry?.readIops ?? 0;
+            const wIops = diskEntry?.writeIops ?? 0;
+            if (!totalEntry) {
+              totalReadBps += rBps;
+              totalWriteBps += wBps;
+              totalReadIops += rIops;
+              totalWriteIops += wIops;
+            }
+            const liveTemp = idx && typeof sample.temps[idx] === 'number' ? sample.temps[idx] : d.health.temperatureC;
+            deviceSamples.push({
+              deviceId: d.id,
+              readBytesPerSec: Math.round(rBps),
+              writeBytesPerSec: Math.round(wBps),
+              readIops: Math.round(rIops),
+              writeIops: Math.round(wIops),
+              temperatureC: liveTemp,
+              healthStatus: d.health.status,
+            });
+          }
+        } else {
           source = 'process-io';
           totalReadBps = Math.max(0, ioTracker.readBytes - prevAppIo.readBytes) / dtSec;
           totalWriteBps = Math.max(0, ioTracker.writeBytes - prevAppIo.writeBytes) / dtSec;
           totalReadIops = Math.max(0, ioTracker.readOps - prevAppIo.readOps) / dtSec;
           totalWriteIops = Math.max(0, ioTracker.writeOps - prevAppIo.writeOps) / dtSec;
-        }
-        for (const d of currentDev.devices) {
-          deviceSamples.push({
-            deviceId: d.id,
-            readBytesPerSec: Math.round(totalReadBps / Math.max(1, currentDev.devices.length)),
-            writeBytesPerSec: Math.round(totalWriteBps / Math.max(1, currentDev.devices.length)),
-            readIops: Math.round(totalReadIops / Math.max(1, currentDev.devices.length)),
-            writeIops: Math.round(totalWriteIops / Math.max(1, currentDev.devices.length)),
-            temperatureC: d.health.temperatureC,
-            healthStatus: d.health.status,
-          });
+          for (const d of currentDev.devices) {
+            deviceSamples.push({
+              deviceId: d.id,
+              readBytesPerSec: Math.round(totalReadBps / Math.max(1, currentDev.devices.length)),
+              writeBytesPerSec: Math.round(totalWriteBps / Math.max(1, currentDev.devices.length)),
+              readIops: Math.round(totalReadIops / Math.max(1, currentDev.devices.length)),
+              writeIops: Math.round(totalWriteIops / Math.max(1, currentDev.devices.length)),
+              temperatureC: d.health.temperatureC,
+              healthStatus: d.health.status,
+            });
+          }
         }
       } else {
         // Container / sandbox honest real I/O via /proc/self/io + DiskScope I/O tracker
@@ -1273,6 +1608,7 @@ async function createServer() {
 
     req.on('close', () => {
       clearInterval(timer);
+      unsubscribeWin?.();
     });
   });
 

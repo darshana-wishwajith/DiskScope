@@ -28,6 +28,7 @@ interface DevicesViewProps {
   devicesLoading: boolean;
   devicesError?: string | null;
   telemetryHistory: ThroughputPoint[];
+  deviceTelemetryHistory?: Record<string, ThroughputPoint[]>;
   latestTelemetry: TelemetryPacket | null;
   activeScanPath: string | null;
   scanning: boolean;
@@ -58,6 +59,7 @@ export function DevicesView({
   devicesLoading,
   devicesError,
   telemetryHistory,
+  deviceTelemetryHistory = {},
   latestTelemetry,
   activeScanPath,
   scanning,
@@ -66,6 +68,7 @@ export function DevicesView({
   onScanPath,
 }: DevicesViewProps) {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [chartScope, setChartScope] = useState<'all' | string>('all');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [benchmarkingId, setBenchmarkingId] = useState<string | null>(null);
   const [benchmarks, setBenchmarks] = useState<Record<string, BenchmarkResult>>({});
@@ -79,6 +82,23 @@ export function DevicesView({
     }
     return devices[0] ?? null;
   }, [devices, selectedDeviceId]);
+
+  const scopedDevice = useMemo(() => {
+    if (chartScope === 'all') return null;
+    return devices.find((d) => d.id === chartScope) ?? null;
+  }, [chartScope, devices]);
+
+  const scopedHistory = useMemo(() => {
+    if (scopedDevice && deviceTelemetryHistory[scopedDevice.id]?.length) {
+      return deviceTelemetryHistory[scopedDevice.id];
+    }
+    return telemetryHistory;
+  }, [scopedDevice, deviceTelemetryHistory, telemetryHistory]);
+
+  const scopedTelemetrySample = useMemo(() => {
+    if (!scopedDevice || !latestTelemetry) return null;
+    return latestTelemetry.devices.find((d) => d.deviceId === scopedDevice.id) ?? null;
+  }, [scopedDevice, latestTelemetry]);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -111,10 +131,20 @@ export function DevicesView({
 
   const sourceLabel =
     latestTelemetry?.source === 'diskstats'
-      ? 'Kernel diskstats'
+      ? scopedDevice
+        ? `${scopedDevice.name}`
+        : 'All disks (live)'
       : latestTelemetry?.source === 'process-io'
         ? 'Live I/O stream'
         : undefined;
+
+  const displayReadIops = scopedTelemetrySample
+    ? scopedTelemetrySample.readIops
+    : (latestTelemetry?.totalReadIops ?? 0);
+  const displayWriteIops = scopedTelemetrySample
+    ? scopedTelemetrySample.writeIops
+    : (latestTelemetry?.totalWriteIops ?? 0);
+  const tempTargetDevice = scopedDevice ?? activeDevice;
 
   return (
     <div className="space-y-6">
@@ -150,6 +180,40 @@ export function DevicesView({
         </div>
       )}
 
+      {/* Device telemetry scope selector when multiple drives are detected */}
+      {devices.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setChartScope('all')}
+            className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              chartScope === 'all'
+                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#13161B] dark:text-zinc-400 dark:hover:bg-zinc-800'
+            }`}
+          >
+            All Drives ({devices.length})
+          </button>
+          {devices.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => {
+                setChartScope(d.id);
+                setSelectedDeviceId(d.id);
+              }}
+              className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors max-w-[220px] truncate ${
+                chartScope === d.id
+                  ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                  : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#13161B] dark:text-zinc-400 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {d.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Real-time Telemetry Charts */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-8 dark:border-zinc-800 dark:bg-[#13161B]">
@@ -159,12 +223,11 @@ export function DevicesView({
               <span>Real-Time Read / Write Throughput</span>
             </div>
             <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-              {formatCount(latestTelemetry?.totalReadIops ?? 0)} r/s ·{' '}
-              {formatCount(latestTelemetry?.totalWriteIops ?? 0)} w/s
+              {formatCount(displayReadIops)} r/s · {formatCount(displayWriteIops)} w/s
             </div>
           </div>
           <ThroughputChart
-            history={telemetryHistory}
+            history={scopedHistory}
             isDark={isDark}
             height={176}
             sourceLabel={sourceLabel}
@@ -172,17 +235,26 @@ export function DevicesView({
         </div>
 
         <div className="rounded-lg border border-zinc-200 bg-white p-4 lg:col-span-4 dark:border-zinc-800 dark:bg-[#13161B]">
-          <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
-            <Thermometer className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
-            <span>Drive Temperature</span>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
+              <Thermometer className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+              <span>Drive Temperature</span>
+            </div>
+            {tempTargetDevice && (
+              <span className="max-w-[140px] truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                {tempTargetDevice.name}
+              </span>
+            )}
           </div>
           <TemperatureChart
-            history={telemetryHistory}
+            history={scopedHistory}
             isDark={isDark}
             height={176}
             unavailableReason={
-              activeDevice?.health.temperatureC === null
-                ? devicesData?.sensorNote ?? 'Temperature sensor is not exposed by this OS/device.'
+              tempTargetDevice?.health.temperatureC === null
+                ? tempTargetDevice.health.summary ||
+                  devicesData?.sensorNote ||
+                  'Temperature sensor is not exposed by this OS/device.'
                 : null
             }
           />
@@ -269,6 +341,7 @@ export function DevicesView({
                           type="button"
                           onClick={() => {
                             setSelectedDeviceId(dev.id);
+                            setChartScope(dev.id);
                             toggleExpand(dev.id);
                           }}
                           className="text-left"
@@ -454,35 +527,67 @@ export function DevicesView({
                       </div>
 
                       {/* Real SMART attribute breakdown for the device */}
-                      <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-zinc-200 pt-3 text-[11px] sm:grid-cols-4 dark:border-zinc-800">
-                        <div>
-                          <div className="text-zinc-500 dark:text-zinc-400">Health Source</div>
-                          <div className="font-mono text-zinc-900 dark:text-zinc-100">
-                            {dev.health.source === 'none' ? 'Unavailable' : dev.health.source}
+                      <div className="mt-3 space-y-2 border-t border-zinc-200 pt-3 text-[11px] dark:border-zinc-800">
+                        <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-6">
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Health Source</div>
+                            <div className="font-mono text-zinc-900 dark:text-zinc-100">
+                              {dev.health.source === 'none' ? 'Unavailable' : dev.health.source}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Wear / Life</div>
+                            <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                              {dev.health.wearPercent !== null
+                                ? `${100 - dev.health.wearPercent}% (${dev.health.wearPercent}% used)`
+                                : 'N/A'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Power-On Hours</div>
+                            <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                              {dev.health.powerOnHours !== null
+                                ? `${formatCount(dev.health.powerOnHours)} hrs`
+                                : 'N/A'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Power Cycles</div>
+                            <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                              {dev.health.powerCycles !== null
+                                ? formatCount(dev.health.powerCycles)
+                                : 'N/A'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Errors / Reallocated</div>
+                            <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                              {dev.health.reallocatedSectors !== null ||
+                              dev.health.mediaErrors !== null ||
+                              dev.health.uncorrectableErrors !== null
+                                ? `${dev.health.reallocatedSectors ?? 0} / ${dev.health.mediaErrors ?? dev.health.uncorrectableErrors ?? 0}`
+                                : 'N/A'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-zinc-500 dark:text-zinc-400">Firmware</div>
+                            <div className="font-mono text-zinc-900 dark:text-zinc-100">
+                              {dev.health.firmware ?? 'N/A'}
+                            </div>
                           </div>
                         </div>
-                        <div>
-                          <div className="text-zinc-500 dark:text-zinc-400">Power-On Hours</div>
-                          <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                            {dev.health.powerOnHours !== null
-                              ? `${formatCount(dev.health.powerOnHours)} hrs`
-                              : 'N/A'}
+                        {(dev.health.hostReadsBytes !== null || dev.health.hostWritesBytes !== null) && (
+                          <div className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                            Lifetime Reads: {dev.health.hostReadsBytes !== null ? formatBytes(dev.health.hostReadsBytes) : 'N/A'}
+                            {' · '}
+                            Lifetime Writes: {dev.health.hostWritesBytes !== null ? formatBytes(dev.health.hostWritesBytes) : 'N/A'}
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500 dark:text-zinc-400">Errors / Reallocated</div>
-                          <div className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                            {dev.health.reallocatedSectors !== null || dev.health.mediaErrors !== null
-                              ? `${dev.health.reallocatedSectors ?? 0} / ${dev.health.mediaErrors ?? 0}`
-                              : 'N/A'}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500 dark:text-zinc-400">Firmware</div>
-                          <div className="font-mono text-zinc-900 dark:text-zinc-100">
-                            {dev.health.firmware ?? 'N/A'}
-                          </div>
-                        </div>
+                        )}
+                        {dev.health.summary && (
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {dev.health.summary}
+                          </p>
+                        )}
                       </div>
                     </div>
                   )}

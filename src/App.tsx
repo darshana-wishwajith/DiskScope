@@ -118,6 +118,7 @@ export default function App() {
   const [devicesError, setDevicesError] = useState<string | null>(null);
   const [expandedDeviceIds, setExpandedDeviceIds] = useState<Set<string>>(() => new Set());
   const [telemetryHistory, setTelemetryHistory] = useState<ThroughputPoint[]>([]);
+  const [deviceTelemetryHistory, setDeviceTelemetryHistory] = useState<Record<string, ThroughputPoint[]>>({});
   const [latestTelemetry, setLatestTelemetry] = useState<TelemetryPacket | null>(null);
 
   const [volume, setVolume] = useState<ScanVolume | null>(null);
@@ -174,6 +175,28 @@ export default function App() {
           ? next.slice(next.length - MAX_TELEMETRY_POINTS)
           : next;
       });
+      if (packet.devices.length > 0) {
+        setDeviceTelemetryHistory((prev) => {
+          const updated: Record<string, ThroughputPoint[]> = { ...prev };
+          for (const d of packet.devices) {
+            const list = updated[d.deviceId] ?? [];
+            const nextList: ThroughputPoint[] = [
+              ...list,
+              {
+                timestamp: packet.timestamp,
+                readBps: d.readBytesPerSec,
+                writeBps: d.writeBytesPerSec,
+                tempC: d.temperatureC,
+              },
+            ];
+            updated[d.deviceId] =
+              nextList.length > MAX_TELEMETRY_POINTS
+                ? nextList.slice(nextList.length - MAX_TELEMETRY_POINTS)
+                : nextList;
+          }
+          return updated;
+        });
+      }
     });
     return () => unsubscribe();
   }, []);
@@ -1110,6 +1133,7 @@ export default function App() {
                 devicesLoading={devicesLoading}
                 devicesError={devicesError}
                 telemetryHistory={telemetryHistory}
+                deviceTelemetryHistory={deviceTelemetryHistory}
                 latestTelemetry={latestTelemetry}
                 activeScanPath={volume?.mountPath ?? null}
                 scanning={scanning}
