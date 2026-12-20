@@ -450,54 +450,58 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
   if (hostOs === 'windows') {
     try {
       const psScript = `
-        $disks = Get-PhysicalDisk | ForEach-Object {
+        $ErrorActionPreference = 'SilentlyContinue'
+        $disks = @(Get-PhysicalDisk | ForEach-Object {
           $d = $_
           $rel = $null
           try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $d -ErrorAction SilentlyContinue } catch {}
           $parts = @()
           try {
-            $diskObj = Get-Disk -Number $d.DeviceId -ErrorAction SilentlyContinue
+            $diskNum = $null
+            if ($d.DeviceId -match '^\\d+$') { $diskNum = [uint32]$d.DeviceId }
+            $diskObj = if ($null -ne $diskNum) { Get-Disk -Number $diskNum -ErrorAction SilentlyContinue } else { $null }
             if ($diskObj) {
-              $parts = Get-Partition -DiskNumber $diskObj.Number -ErrorAction SilentlyContinue | ForEach-Object {
+              $parts = @(Get-Partition -DiskNumber $diskObj.Number -ErrorAction SilentlyContinue | ForEach-Object {
                 $vol = $_ | Get-Volume -ErrorAction SilentlyContinue
                 if ($vol -and $vol.DriveLetter) {
                   [PSCustomObject]@{
-                    Letter = $vol.DriveLetter
-                    Label = $vol.FileSystemLabel
-                    FileSystem = $vol.FileSystem
-                    Size = $vol.Size
-                    Free = $vol.SizeRemaining
+                    Letter = [string]$vol.DriveLetter
+                    Label = [string]$vol.FileSystemLabel
+                    FileSystem = [string]$vol.FileSystem
+                    Size = [int64]$vol.Size
+                    Free = [int64]$vol.SizeRemaining
                   }
                 }
-              }
+              })
             }
           } catch {}
           [PSCustomObject]@{
-            DeviceId = $d.DeviceId
-            FriendlyName = $d.FriendlyName
+            DeviceId = [string]$d.DeviceId
+            FriendlyName = [string]$d.FriendlyName
             MediaType = [string]$d.MediaType
             BusType = [string]$d.BusType
             Size = [int64]$d.Size
-            Serial = $d.SerialNumber
-            Firmware = $d.FirmwareVersion
+            Serial = [string]$d.SerialNumber
+            Firmware = [string]$d.FirmwareVersion
             HealthStatus = [string]$d.HealthStatus
-            Temp = if ($rel) { $rel.Temperature } else { $null }
-            Wear = if ($rel) { $rel.Wear } else { $null }
-            PowerOnHours = if ($rel) { $rel.PowerOnHours } else { $null }
-            ReadErr = if ($rel) { $rel.ReadErrorsUncorrected } else { $null }
-            WriteErr = if ($rel) { $rel.WriteErrorsUncorrected } else { $null }
+            Temp = if ($rel -and $rel.Temperature -gt 0) { [int]$rel.Temperature } else { $null }
+            Wear = if ($rel -and $null -ne $rel.Wear) { [int]$rel.Wear } else { $null }
+            PowerOnHours = if ($rel -and $null -ne $rel.PowerOnHours) { [int64]$rel.PowerOnHours } else { $null }
+            ReadErr = if ($rel -and $null -ne $rel.ReadErrorsUncorrected) { [int64]$rel.ReadErrorsUncorrected } else { $null }
+            WriteErr = if ($rel -and $null -ne $rel.WriteErrorsUncorrected) { [int64]$rel.WriteErrorsUncorrected } else { $null }
             Partitions = @($parts)
           }
-        }
-        $disks | ConvertTo-Json -Depth 5 -Compress
+        })
+        ConvertTo-Json -InputObject $disks -Depth 5 -Compress
       `;
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        ['-NoProfile', '-Command', psScript],
-        { timeout: 8000 },
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+        { timeout: 15_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       );
       const parsed = JSON.parse(stdout || '[]');
-      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const list = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+      const mappedLetters = new Set<string>();
       for (const d of list) {
         if (!d?.FriendlyName) continue;
         const bus = String(d.BusType || 'SATA');
@@ -513,27 +517,34 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
                 ? 'hdd'
                 : 'ssd';
 
-        const logicalDrives: LogicalDriveInfo[] = (d.Partitions || [])
-          .filter((p: { Letter?: string }) => p?.Letter)
-          .map((p: { Letter: string; Label?: string; FileSystem?: string; Size?: number; Free?: number }) => {
-            const total = Number(p.Size || 0);
-            const free = Number(p.Free || 0);
-            const used = Math.max(0, total - free);
-            const root = `${p.Letter}:\\`;
-            return {
-              id: `win:${p.Letter}`,
-              label: p.Label ? `${p.Label} (${p.Letter}:)` : `Local Disk (${p.Letter}:)`,
-              devicePath: root,
-              mountPath: root,
-              fileSystem: p.FileSystem || 'NTFS',
-              totalCapacityBytes: total,
-              usedBytes: used,
-              freeBytes: free,
-              allocatedPercent: calcPct(used, total),
-              isSystem: p.Letter.toUpperCase() === 'C',
-              isReadOnly: false,
-            };
+        const rawParts = Array.isArray(d.Partitions)
+          ? d.Partitions
+          : d.Partitions
+            ? [d.Partitions]
+            : [];
+        const logicalDrives: LogicalDriveInfo[] = [];
+        for (const p of rawParts as Array<{ Letter?: string; Label?: string; FileSystem?: string; Size?: number; Free?: number }>) {
+          const letter = String(p?.Letter || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1);
+          if (!letter) continue;
+          mappedLetters.add(letter);
+          const total = Number(p.Size || 0);
+          const free = Number(p.Free || 0);
+          const used = Math.max(0, total - free);
+          const root = `${letter}:\\`;
+          logicalDrives.push({
+            id: `win:${letter}`,
+            label: p.Label ? `${p.Label} (${letter}:)` : `Local Disk (${letter}:)`,
+            devicePath: root,
+            mountPath: root,
+            fileSystem: p.FileSystem || 'NTFS',
+            totalCapacityBytes: total,
+            usedBytes: used,
+            freeBytes: free,
+            allocatedPercent: calcPct(used, total),
+            isSystem: letter === 'C',
+            isReadOnly: false,
           });
+        }
 
         const totalCap = Number(d.Size || logicalDrives.reduce((s, l) => s + l.totalCapacityBytes, 0));
         const usedCap = logicalDrives.reduce((s, l) => s + l.usedBytes, 0);
@@ -541,6 +552,7 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         const hs = String(d.HealthStatus || '').toLowerCase();
         const healthStatus: HealthStatus =
           hs === 'healthy' ? 'healthy' : hs === 'warning' ? 'warning' : hs === 'unhealthy' ? 'critical' : 'unavailable';
+        const tempC = typeof d.Temp === 'number' && d.Temp > 0 ? d.Temp : null;
 
         devices.push({
           id: `phys:${d.DeviceId}`,
@@ -551,7 +563,7 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
           busType: bus,
           isExternal,
           isVirtual: false,
-          serial: d.Serial || null,
+          serial: d.Serial?.trim() || null,
           totalCapacityBytes: totalCap,
           usedBytes: usedCap,
           freeBytes: freeCap,
@@ -561,13 +573,15 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
             source: 'powershell',
             summary:
               healthStatus === 'healthy'
-                ? 'Windows Storage reported Healthy'
+                ? tempC === null
+                  ? 'Windows Storage reported Healthy (run as Administrator for temperature/wear SMART counters)'
+                  : 'Windows Storage reported Healthy'
                 : healthStatus === 'warning'
                   ? 'Windows Storage reported Warning'
                   : healthStatus === 'critical'
                     ? 'Windows Storage reported Unhealthy'
                     : 'Health status unavailable',
-            temperatureC: typeof d.Temp === 'number' && d.Temp > 0 ? d.Temp : null,
+            temperatureC: tempC,
             wearPercent: typeof d.Wear === 'number' ? d.Wear : null,
             powerOnHours: typeof d.PowerOnHours === 'number' ? d.PowerOnHours : null,
             powerCycles: null,
@@ -579,10 +593,57 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
             mediaErrors: null,
             hostReadsBytes: null,
             hostWritesBytes: null,
-            firmware: d.Firmware || null,
+            firmware: d.Firmware?.trim() || null,
           },
           logicalDrives,
         });
+      }
+
+      // Attach any Windows drive letters not mapped by Get-Disk (e.g., non-admin USB drives)
+      if (devices.length > 0) {
+        const extraLogical: LogicalDriveInfo[] = [];
+        for (let code = 65; code <= 90; code++) {
+          const letter = String.fromCharCode(code);
+          if (mappedLetters.has(letter)) continue;
+          const root = `${letter}:\\`;
+          const fsBytes = await getStatFsBytes(root);
+          if (!fsBytes || fsBytes.total <= 0) continue;
+          extraLogical.push({
+            id: `win:${letter}`,
+            label: `Local Disk (${letter}:)`,
+            devicePath: root,
+            mountPath: root,
+            fileSystem: 'NTFS',
+            totalCapacityBytes: fsBytes.total,
+            usedBytes: fsBytes.used,
+            freeBytes: fsBytes.free,
+            allocatedPercent: calcPct(fsBytes.used, fsBytes.total),
+            isSystem: letter === 'C',
+            isReadOnly: false,
+          });
+        }
+        if (extraLogical.length > 0) {
+          const totalCap = extraLogical.reduce((s, l) => s + l.totalCapacityBytes, 0);
+          const usedCap = extraLogical.reduce((s, l) => s + l.usedBytes, 0);
+          const freeCap = extraLogical.reduce((s, l) => s + l.freeBytes, 0);
+          devices.push({
+            id: 'phys:win-extra',
+            name: 'Additional Windows Volumes',
+            model: os.hostname(),
+            devicePath: extraLogical[0].mountPath,
+            kind: 'external',
+            busType: 'VOLUME',
+            isExternal: true,
+            isVirtual: false,
+            serial: null,
+            totalCapacityBytes: totalCap,
+            usedBytes: usedCap,
+            freeBytes: freeCap,
+            allocatedPercent: calcPct(usedCap, totalCap),
+            health: emptyHealth('Unmapped volume (run as Administrator for controller & SMART details).'),
+            logicalDrives: extraLogical,
+          });
+        }
       }
     } catch {
       sensorNote = 'Unable to query Windows physical disk cmdlets; showing mounted volumes only.';
@@ -1049,8 +1110,11 @@ async function createServer() {
     let prevAppIo = { ...ioTracker };
     let prevTime = performance.now();
 
+    let ticking = false;
     const tick = async () => {
-      if (closed || res.writableEnded) return;
+      if (closed || res.writableEnded || ticking) return;
+      ticking = true;
+      try {
       const now = performance.now();
       const dtSec = Math.max(0.25, (now - prevTime) / 1000);
       prevTime = now;
@@ -1097,6 +1161,48 @@ async function createServer() {
             });
           }
           prevDiskstats = cur;
+        }
+      } else if (getHostOS() === 'windows') {
+        try {
+          const { stdout } = await execFileAsync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-Command',
+              `Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' } | Select-Object DiskReadBytesPersec,DiskWriteBytesPersec,DiskReadsPersec,DiskWritesPersec | ConvertTo-Json -Compress`,
+            ],
+            { timeout: 2500, windowsHide: true },
+          );
+          const perf = JSON.parse(stdout || '{}');
+          if (perf && typeof perf.DiskReadBytesPersec === 'number') {
+            source = 'diskstats';
+            totalReadBps = Math.max(0, Number(perf.DiskReadBytesPersec) || 0);
+            totalWriteBps = Math.max(0, Number(perf.DiskWriteBytesPersec) || 0);
+            totalReadIops = Math.max(0, Number(perf.DiskReadsPersec) || 0);
+            totalWriteIops = Math.max(0, Number(perf.DiskWritesPersec) || 0);
+          }
+        } catch {
+          // Fall back to app I/O deltas below
+        }
+        if (source === 'unavailable') {
+          source = 'process-io';
+          totalReadBps = Math.max(0, ioTracker.readBytes - prevAppIo.readBytes) / dtSec;
+          totalWriteBps = Math.max(0, ioTracker.writeBytes - prevAppIo.writeBytes) / dtSec;
+          totalReadIops = Math.max(0, ioTracker.readOps - prevAppIo.readOps) / dtSec;
+          totalWriteIops = Math.max(0, ioTracker.writeOps - prevAppIo.writeOps) / dtSec;
+        }
+        for (const d of currentDev.devices) {
+          deviceSamples.push({
+            deviceId: d.id,
+            readBytesPerSec: Math.round(totalReadBps / Math.max(1, currentDev.devices.length)),
+            writeBytesPerSec: Math.round(totalWriteBps / Math.max(1, currentDev.devices.length)),
+            readIops: Math.round(totalReadIops / Math.max(1, currentDev.devices.length)),
+            writeIops: Math.round(totalWriteIops / Math.max(1, currentDev.devices.length)),
+            temperatureC: d.health.temperatureC,
+            healthStatus: d.health.status,
+          });
         }
       } else {
         // Container / sandbox honest real I/O via /proc/self/io + DiskScope I/O tracker
@@ -1154,6 +1260,9 @@ async function createServer() {
 
       if (!closed && !res.writableEnded) {
         res.write(`event: telemetry\ndata: ${JSON.stringify(packet)}\n\n`);
+      }
+      } finally {
+        ticking = false;
       }
     };
 

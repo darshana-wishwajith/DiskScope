@@ -88,29 +88,70 @@ function adaptLegacyDrivesResponse(legacy: LegacyDrivesResponse): DevicesRespons
       freeBytes: q.freeBytes,
     }));
 
-  const rootMount = mounts.find((m) => m.mountPath === '/') ?? mounts[0];
   const note =
-    'Connected to a legacy /api/drives backend without hardware SMART or thermal endpoints. Showing real mounted filesystems.';
+    'Your local backend (server.ts) is running an older version without /api/devices, SMART health, or live telemetry endpoints. Update server.ts and restart "npm run dev" on this PC to detect physical SSDs, HDDs, temps, and read/write graphs.';
 
-  const devices = rootMount
+  // Build real logical drives from mounts, or fall back to unique drive roots from quickDirs
+  let logicalDrives = mounts.map((m) => ({
+    id: m.id,
+    label: m.label,
+    devicePath: m.mountPath,
+    mountPath: m.mountPath,
+    fileSystem: m.fileSystem,
+    totalCapacityBytes: m.totalCapacityBytes,
+    usedBytes: m.usedBytes,
+    freeBytes: m.freeBytes,
+    allocatedPercent:
+      m.totalCapacityBytes > 0
+        ? Math.max(0, Math.min(100, (m.usedBytes / m.totalCapacityBytes) * 100))
+        : 0,
+    isSystem: m.mountPath === '/' || /^C:\\?$/i.test(m.mountPath),
+    isReadOnly: false,
+  }));
+
+  if (logicalDrives.length === 0 && quickDirs.length > 0) {
+    const seenRoots = new Set<string>();
+    for (const q of quickDirs) {
+      const winRootMatch = q.mountPath.match(/^([A-Za-z]:\\)/);
+      const rootPath = winRootMatch ? winRootMatch[1].toUpperCase() : q.mountPath;
+      if (seenRoots.has(rootPath)) continue;
+      seenRoots.add(rootPath);
+      logicalDrives.push({
+        id: `legacy-root:${rootPath}`,
+        label: winRootMatch ? `Drive (${winRootMatch[1].slice(0, 2)})` : q.label,
+        devicePath: rootPath,
+        mountPath: winRootMatch ? q.mountPath : rootPath,
+        fileSystem: q.fileSystem || 'FS',
+        totalCapacityBytes: q.totalCapacityBytes,
+        usedBytes: q.usedBytes,
+        freeBytes: q.freeBytes,
+        allocatedPercent:
+          q.totalCapacityBytes > 0
+            ? Math.max(0, Math.min(100, (q.usedBytes / q.totalCapacityBytes) * 100))
+            : 0,
+        isSystem: /^C:\\?$/i.test(rootPath) || rootPath === '/',
+        isReadOnly: false,
+      });
+    }
+  }
+
+  const primary = logicalDrives[0];
+  const devices = primary
     ? [
         {
           id: 'virtual:legacy-host',
-          name: 'Mounted Filesystem Pool',
-          model: legacy.hostname,
-          devicePath: rootMount.mountPath,
+          name: `${legacy.hostname} Drives`,
+          model: 'Legacy backend (/api/drives)',
+          devicePath: primary.devicePath,
           kind: 'virtual' as const,
-          busType: (rootMount.fileSystem || 'FS').toUpperCase(),
+          busType: (primary.fileSystem || 'FS').toUpperCase(),
           isExternal: false,
           isVirtual: true,
           serial: null,
-          totalCapacityBytes: rootMount.totalCapacityBytes,
-          usedBytes: rootMount.usedBytes,
-          freeBytes: rootMount.freeBytes,
-          allocatedPercent:
-            rootMount.totalCapacityBytes > 0
-              ? Math.max(0, Math.min(100, (rootMount.usedBytes / rootMount.totalCapacityBytes) * 100))
-              : 0,
+          totalCapacityBytes: primary.totalCapacityBytes,
+          usedBytes: primary.usedBytes,
+          freeBytes: primary.freeBytes,
+          allocatedPercent: primary.allocatedPercent,
           health: {
             status: 'unavailable' as const,
             source: 'none' as const,
@@ -126,22 +167,7 @@ function adaptLegacyDrivesResponse(legacy: LegacyDrivesResponse): DevicesRespons
             hostWritesBytes: null,
             firmware: null,
           },
-          logicalDrives: mounts.map((m) => ({
-            id: m.id,
-            label: m.label,
-            devicePath: m.mountPath,
-            mountPath: m.mountPath,
-            fileSystem: m.fileSystem,
-            totalCapacityBytes: m.totalCapacityBytes,
-            usedBytes: m.usedBytes,
-            freeBytes: m.freeBytes,
-            allocatedPercent:
-              m.totalCapacityBytes > 0
-                ? Math.max(0, Math.min(100, (m.usedBytes / m.totalCapacityBytes) * 100))
-                : 0,
-            isSystem: m.mountPath === '/',
-            isReadOnly: false,
-          })),
+          logicalDrives,
         },
       ]
     : [];
@@ -149,7 +175,7 @@ function adaptLegacyDrivesResponse(legacy: LegacyDrivesResponse): DevicesRespons
   return {
     os: legacy.os,
     hostname: legacy.hostname,
-    kernel: 'unknown',
+    kernel: 'legacy-backend',
     defaultPath: legacy.defaultPath,
     virtualized: true,
     sensorNote: note,
