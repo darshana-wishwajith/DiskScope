@@ -59,7 +59,7 @@ export function CleanupDrawer({
     URL.revokeObjectURL(url);
   };
 
-  const isLocalBrowserScan = volume.scanSource !== 'simulator';
+  const isLocalBrowserScan = volume.scanSource !== 'server-live';
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -305,7 +305,7 @@ export function CleanupDrawer({
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
                 >
                   <span>
-                    {isLocalBrowserScan ? 'Simulate Cleanup' : 'Review & Execute'} ({formatBytes(resolution.totalReclaimBytes)})
+                    {isLocalBrowserScan ? 'Remove from View' : 'Review & Execute'} ({formatBytes(resolution.totalReclaimBytes)})
                   </span>
                 </button>
               )}

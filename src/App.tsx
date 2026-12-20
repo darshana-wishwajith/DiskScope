@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   ChevronRight,
   Copy,
   Download,
+  Folder,
   FolderOpen,
   HardDrive,
   LayoutGrid,
   Layers,
+  Loader2,
   Menu,
   Moon,
   RefreshCw,
@@ -23,6 +26,7 @@ import {
   CATEGORY_META,
   type DeleteMode,
   type FileCategory,
+  type RealDriveInfo,
   type ScanProgress,
   type ScanVolume,
   type TrashEntry,
@@ -37,10 +41,11 @@ import {
 } from './engine/arenaTree';
 import { resolveCleanupQueue } from './engine/cleanup';
 import {
-  SIMULATED_DRIVE_PROFILES,
-  buildSimulatedVolumeSync,
-  scanSimulatedVolume,
-} from './engine/simulator';
+  executeServerCleanup,
+  fetchRealDrives,
+  restoreServerTrash,
+  scanLiveServerPath,
+} from './engine/liveScanner';
 import {
   scanFromFileList,
   scanWithDirectoryPicker,
@@ -82,13 +87,15 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('analyzer');
   const [visualizerLayout, setVisualizerLayout] = useState<VisualizerLayout>('dual');
 
-  // Active volume & history per simulated drive
-  const [volume, setVolume] = useState<ScanVolume>(() =>
-    buildSimulatedVolumeSync('win-nvme-1tb'),
-  );
-  const [localVolumeMeta, setLocalVolumeMeta] = useState<{ label: string; usedBytes: number } | null>(null);
-  const [scanning, setScanning] = useState(false);
+  // Real-time host drives & active scanned volume (NO dummy/simulated initial data)
+  const [drives, setDrives] = useState<RealDriveInfo[]>([]);
+  const [hostname, setHostname] = useState<string>('');
+  const [drivesLoading, setDrivesLoading] = useState(true);
+  const [volume, setVolume] = useState<ScanVolume | null>(null);
+  const [scanning, setScanning] = useState(true);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [customPath, setCustomPath] = useState('');
 
   // Drill-down & filter state
   const [folderId, setFolderId] = useState<number>(0);
@@ -104,6 +111,7 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   // Apply dual theme class to <html> and persist
   useEffect(() => {
@@ -122,40 +130,140 @@ export default function App() {
     setToast({ id: Date.now(), text, undoEntryId });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, undoEntryId ? 6500 : 3200);
+    }, undoEntryId ? 6500 : 3400);
   }, []);
 
-  // Derived data memoized over active volume
+  const startLiveScan = useCallback(
+    async (targetPath: string) => {
+      scanAbortRef.current?.abort();
+      const controller = new AbortController();
+      scanAbortRef.current = controller;
+
+      setMobileNavOpen(false);
+      setScanning(true);
+      setScanError(null);
+      setHoveredNodeId(null);
+      setScanProgress({
+        phase: 'enumerating',
+        percent: 4,
+        filesScanned: 0,
+        foldersScanned: 1,
+        bytesScanned: 0,
+        filesPerSecond: 0,
+        currentPath: targetPath,
+        elapsedMs: 0,
+      });
+
+      try {
+        const next = await scanLiveServerPath(
+          targetPath,
+          (p) => setScanProgress(p),
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setVolume(next);
+        setFolderId(next.rootId);
+        setQueuedIds(new Set());
+        setTrashHistory([]);
+        setSearchQuery('');
+        setCategoryFilter('all');
+        setCustomPath(next.mountPath);
+        showToast(
+          `Scanned ${formatCount(next.scanStats.filesScanned)} real files in ${formatDuration(next.scanStats.durationMs)}`,
+        );
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setScanError((err as Error).message || 'Unable to scan the requested path.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setScanning(false);
+          setScanProgress(null);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  // Initial real-time boot: fetch mounted drives and auto-scan default live directory
+  const initializeLiveSession = useCallback(async () => {
+    setDrivesLoading(true);
+    setScanning(true);
+    setScanError(null);
+    try {
+      const data = await fetchRealDrives();
+      setDrives(data.drives);
+      setHostname(data.hostname);
+      setDrivesLoading(false);
+      if (data.defaultPath) {
+        await startLiveScan(data.defaultPath);
+      } else if (data.drives.length > 0) {
+        await startLiveScan(data.drives[0].mountPath);
+      } else {
+        setScanning(false);
+      }
+    } catch (err) {
+      setDrivesLoading(false);
+      setScanning(false);
+      setScanError(
+        (err as Error).message ||
+          'Live backend unavailable. Use "Scan Local Folder" to analyze files directly from your computer.',
+      );
+    }
+  }, [startLiveScan]);
+
+  useEffect(() => {
+    void initializeLiveSession();
+    return () => {
+      scanAbortRef.current?.abort();
+    };
+  }, [initializeLiveSession]);
+
+  // Derived data memoized over active real volume
   const breadcrumbs = useMemo(
-    () => getAncestors(volume.nodes, folderId),
+    () => (volume ? getAncestors(volume.nodes, folderId) : []),
     [volume, folderId],
   );
-  const currentFolder = volume.nodes.get(folderId) ?? volume.nodes.get(volume.rootId);
+  const currentFolder = volume
+    ? volume.nodes.get(folderId) ?? volume.nodes.get(volume.rootId)
+    : undefined;
   const canStepUp =
     currentFolder?.parentId !== null && currentFolder?.parentId !== undefined;
 
-  const breakdown = useMemo(() => getCategoryBreakdown(volume), [volume]);
+  const breakdown = useMemo(
+    () => (volume ? getCategoryBreakdown(volume) : []),
+    [volume],
+  );
 
   const stats = useMemo(() => {
     let safeBytes = 0;
     let reviewBytes = 0;
     let protectedBytes = 0;
-    let safeCount = 0;
     for (const c of breakdown) {
       if (c.category === 'caches' || c.category === 'temp' || c.category === 'logs') {
         safeBytes += c.bytes;
-        safeCount += c.fileCount;
       } else if (c.category === 'build' || c.category === 'installers') {
         reviewBytes += c.bytes;
       } else if (c.category === 'system') {
         protectedBytes += c.bytes;
       }
     }
-    return { safeBytes, reviewBytes, protectedBytes, safeCount };
+    return { safeBytes, reviewBytes, protectedBytes };
   }, [breakdown]);
 
   const cleanupResolution = useMemo(
-    () => resolveCleanupQueue(volume, queuedIds),
+    () =>
+      volume
+        ? resolveCleanupQueue(volume, queuedIds)
+        : {
+            effectiveIds: [],
+            shadowedIds: [],
+            rejectedProtectedIds: [],
+            totalReclaimBytes: 0,
+            totalFilesAffected: 0,
+            safeBytes: 0,
+            cautionBytes: 0,
+            keepBytes: 0,
+          },
     [volume, queuedIds],
   );
 
@@ -180,36 +288,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab, currentFolder, drawerOpen]);
 
-  // Actions
-  const loadSimulatedDrive = async (profileId: string) => {
-    setMobileNavOpen(false);
-    setScanning(true);
-    setHoveredNodeId(null);
-    try {
-      const next = await scanSimulatedVolume(profileId, (p) => setScanProgress(p));
-      setVolume(next);
-      setFolderId(next.rootId);
-      setQueuedIds(new Set());
-      setTrashHistory([]);
-      setSearchQuery('');
-      setCategoryFilter('all');
-      showToast(
-        `Scanned ${formatCount(next.scanStats.filesScanned)} files in ${formatDuration(next.scanStats.durationMs)}`,
-      );
-    } finally {
-      setScanning(false);
-      setScanProgress(null);
-    }
-  };
-
   const handleScanLocalFolder = async () => {
     setMobileNavOpen(false);
     if (supportsDirectoryPicker()) {
       try {
+        scanAbortRef.current?.abort();
         setScanning(true);
+        setScanError(null);
         const next = await scanWithDirectoryPicker((p) => setScanProgress(p));
         setVolume(next);
-        setLocalVolumeMeta({ label: next.label, usedBytes: next.usedBytes });
         setFolderId(next.rootId);
         setQueuedIds(new Set());
         setTrashHistory([]);
@@ -222,15 +309,14 @@ export default function App() {
         return;
       } catch (err) {
         const name = (err as { name?: string })?.name;
-        // User cancelled dialog -> do nothing
         if (name === 'AbortError') {
+          setScanning(false);
+          setScanProgress(null);
           return;
         }
-        // If blocked by iframe/sandbox SecurityError, fall back smoothly to webkitdirectory input
-        fileInputRef.current?.click();
-      } finally {
         setScanning(false);
         setScanProgress(null);
+        fileInputRef.current?.click();
       }
     } else {
       fileInputRef.current?.click();
@@ -239,11 +325,12 @@ export default function App() {
 
   const handleFileListSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    scanAbortRef.current?.abort();
     setScanning(true);
+    setScanError(null);
     try {
       const next = await scanFromFileList(fileList, (p) => setScanProgress(p));
       setVolume(next);
-      setLocalVolumeMeta({ label: next.label, usedBytes: next.usedBytes });
       setFolderId(next.rootId);
       setQueuedIds(new Set());
       setTrashHistory([]);
@@ -253,6 +340,8 @@ export default function App() {
       showToast(
         `Scanned "${next.label}" (${formatCount(next.scanStats.filesScanned)} files in ${formatDuration(next.scanStats.durationMs)})`,
       );
+    } catch (err) {
+      setScanError((err as Error).message || 'Failed to read selected folder.');
     } finally {
       setScanning(false);
       setScanProgress(null);
@@ -261,6 +350,7 @@ export default function App() {
   };
 
   const handleToggleQueue = (id: number) => {
+    if (!volume) return;
     const node = volume.nodes.get(id);
     if (!node) return;
     if (node.isProtected || id === volume.rootId) {
@@ -276,6 +366,7 @@ export default function App() {
   };
 
   const handleBatchQueue = (ids: number[], label: string) => {
+    if (!volume) return;
     let added = 0;
     let blocked = 0;
     setQueuedIds((prev) => {
@@ -303,41 +394,105 @@ export default function App() {
     }
   };
 
-  const handleExecuteCleanup = (mode: DeleteMode) => {
-    if (cleanupResolution.effectiveIds.length === 0) return;
-    const outcome = applyDeletionToVolume(volume, cleanupResolution.effectiveIds);
+  const handleExecuteCleanup = async (mode: DeleteMode) => {
+    if (!volume || cleanupResolution.effectiveIds.length === 0) return;
 
-    const entryId = `trash-${Date.now()}`;
-    const entry: TrashEntry = {
-      id: entryId,
-      removedAt: Date.now(),
-      mode,
-      freedBytes: outcome.freedBytes,
-      fileCount: outcome.removedFileCount,
-      rootNodes: outcome.rootNodes,
-      removedSnapshot: outcome.removedSnapshot,
-      parentLinks: outcome.parentLinks,
-    };
+    const targetIds = cleanupResolution.effectiveIds;
+    const targetPaths = targetIds
+      .map((id) => volume.nodes.get(id)?.path)
+      .filter((p): p is string => Boolean(p));
 
+    if (volume.scanSource === 'server-live') {
+      try {
+        const res = await executeServerCleanup(targetPaths, mode);
+        const removedSet = new Set(res.removed);
+        const deletedNodeIds = targetIds.filter((id) => {
+          const p = volume.nodes.get(id)?.path;
+          return p && removedSet.has(p);
+        });
+
+        if (deletedNodeIds.length > 0) {
+          const outcome = applyDeletionToVolume(volume, deletedNodeIds);
+          const entryId = res.entryId ?? `local-${Date.now()}`;
+          const entry: TrashEntry = {
+            id: entryId,
+            removedAt: Date.now(),
+            mode,
+            freedBytes: outcome.freedBytes,
+            fileCount: outcome.removedFileCount,
+            rootNodes: outcome.rootNodes,
+            removedSnapshot: outcome.removedSnapshot,
+            parentLinks: outcome.parentLinks,
+          };
+          setVolume(outcome.nextVolume);
+          if (!outcome.nextVolume.nodes.has(folderId)) {
+            setFolderId(outcome.nextVolume.rootId);
+          }
+          setTrashHistory((prev) => [entry, ...prev].slice(0, 12));
+          showToast(
+            `${mode === 'trash' ? 'Moved to Trash' : 'Deleted'} ${formatBytes(outcome.freedBytes)} (${res.removed.length} target${res.removed.length === 1 ? '' : 's'})`,
+            mode === 'trash' && res.entryId ? res.entryId : undefined,
+          );
+        } else if (res.blocked.length > 0) {
+          showToast(`Blocked: ${res.blocked[0].reason}`);
+        } else if (res.errors.length > 0) {
+          showToast(`Cleanup failed: ${res.errors[0].message}`);
+        }
+      } catch (err) {
+        showToast((err as Error).message || 'Failed to execute cleanup.');
+      } finally {
+        setQueuedIds(new Set());
+        setHoveredNodeId(null);
+        setDrawerOpen(false);
+      }
+      return;
+    }
+
+    // Browser-sandboxed local folder: remove from active analysis view safely
+    const outcome = applyDeletionToVolume(volume, targetIds);
+    const entryId = `view-${Date.now()}`;
     setVolume(outcome.nextVolume);
-    // Keep folderId valid if the active folder was removed
     if (!outcome.nextVolume.nodes.has(folderId)) {
       setFolderId(outcome.nextVolume.rootId);
     }
+    setTrashHistory((prev) =>
+      [
+        {
+          id: entryId,
+          removedAt: Date.now(),
+          mode: 'trash' as DeleteMode,
+          freedBytes: outcome.freedBytes,
+          fileCount: outcome.removedFileCount,
+          rootNodes: outcome.rootNodes,
+          removedSnapshot: outcome.removedSnapshot,
+          parentLinks: outcome.parentLinks,
+        },
+        ...prev,
+      ].slice(0, 12),
+    );
     setQueuedIds(new Set());
     setHoveredNodeId(null);
-    setTrashHistory((prev) => [entry, ...prev].slice(0, 12));
     setDrawerOpen(false);
-
     showToast(
-      `${mode === 'trash' ? 'Moved to Trash' : 'Deleted'} ${formatBytes(outcome.freedBytes)} (${formatCount(outcome.removedFileCount)} files)`,
-      mode === 'trash' ? entryId : undefined,
+      `Removed ${formatBytes(outcome.freedBytes)} from view (export script to delete locally)`,
+      entryId,
     );
   };
 
-  const handleRestoreEntry = (entryId: string) => {
+  const handleRestoreEntry = async (entryId: string) => {
+    if (!volume) return;
     const entry = trashHistory.find((e) => e.id === entryId);
     if (!entry) return;
+
+    if (volume.scanSource === 'server-live') {
+      try {
+        await restoreServerTrash(entryId);
+      } catch (err) {
+        showToast((err as Error).message || 'Failed to restore files from Trash.');
+        return;
+      }
+    }
+
     const restored = restoreSnapshotToVolume(
       volume,
       entry.removedSnapshot,
@@ -349,7 +504,7 @@ export default function App() {
   };
 
   const handleInspectFolder = (targetFolderId: number) => {
-    if (volume.nodes.has(targetFolderId)) {
+    if (volume?.nodes.has(targetFolderId)) {
       setFolderId(targetFolderId);
       setActiveTab('analyzer');
       setHoveredNodeId(null);
@@ -358,20 +513,25 @@ export default function App() {
 
   const navItems: Array<{ id: WorkspaceTab; label: string; icon: typeof LayoutGrid; meta?: string }> = [
     { id: 'analyzer', label: 'Analyzer', icon: LayoutGrid },
-    { id: 'smart-clean', label: 'Smart Clean', icon: Sparkles, meta: formatBytes(stats.safeBytes) },
+    {
+      id: 'smart-clean',
+      label: 'Smart Clean',
+      icon: Sparkles,
+      meta: volume ? formatBytes(stats.safeBytes) : undefined,
+    },
     { id: 'duplicates', label: 'Duplicates', icon: Copy },
     { id: 'large-stale', label: 'Large & Stale', icon: SlidersHorizontal },
     { id: 'guardrails', label: 'Guardrails', icon: Shield },
   ];
 
   const capacityUsedRatio =
-    volume.totalCapacityBytes > 0
+    volume && volume.totalCapacityBytes > 0
       ? Math.min(1, volume.usedBytes / volume.totalCapacityBytes)
       : 0;
 
   return (
     <div className="flex h-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
-      {/* Hidden webkitdirectory fallback input */}
+      {/* Hidden webkitdirectory fallback input for scanning user's own PC folders */}
       <input
         ref={fileInputRef}
         type="file"
@@ -389,9 +549,9 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar (256px) */}
+      {/* Left Sidebar (260px) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[256px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800 dark:bg-[#111827] ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[260px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800 dark:bg-[#111827] ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -415,7 +575,7 @@ export default function App() {
           </button>
         </div>
 
-        {/* Navigation */}
+        {/* Navigation + Real Drives */}
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
           <nav className="space-y-0.5" aria-label="Primary workspace navigation">
             {navItems.map((item) => {
@@ -425,11 +585,12 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  disabled={!volume}
                   onClick={() => {
                     setActiveTab(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
                     active
                       ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
@@ -449,58 +610,101 @@ export default function App() {
             })}
           </nav>
 
-          {/* Drives & Local Scan */}
+          {/* Real Mounted Volumes & Directories */}
           <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-            <div className="px-2 text-[12px] font-medium text-slate-500 dark:text-slate-400">
-              Volumes
-            </div>
-            <div className="space-y-1.5">
-              {SIMULATED_DRIVE_PROFILES.map((profile) => {
-                const isSelected = volume.id === profile.id;
-                return (
-                  <button
-                    key={profile.id}
-                    type="button"
-                    disabled={scanning}
-                    onClick={() => loadSimulatedDrive(profile.id)}
-                    className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-60 ${
-                      isSelected
-                        ? 'border-blue-600/40 bg-blue-50/50 dark:border-blue-500/40 dark:bg-blue-950/30'
-                        : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[12px] font-semibold text-slate-900 dark:text-slate-100">
-                        {profile.label}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 uppercase shrink-0">
-                        {profile.driveType}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      {formatBytes(profile.totalCapacityBytes)} · {profile.fileSystem}
-                    </div>
-                  </button>
-                );
-              })}
-
-              {localVolumeMeta && volume.scanSource !== 'simulator' && (
-                <div className="rounded-lg border border-blue-600/40 bg-blue-50/50 px-3 py-2.5 dark:border-blue-500/40 dark:bg-blue-950/30">
-                  <div className="truncate text-[12px] font-semibold text-slate-900 dark:text-slate-100">
-                    {localVolumeMeta.label}
-                  </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    Local folder · {formatBytes(volume.usedBytes)}
-                  </div>
-                </div>
+            <div className="flex items-center justify-between px-2">
+              <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
+                Real Volumes
+              </span>
+              {hostname && (
+                <span className="max-w-[115px] truncate font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                  {hostname}
+                </span>
               )}
             </div>
 
+            {drivesLoading ? (
+              <div className="space-y-1.5 px-1">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="h-12 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800/60"
+                  />
+                ))}
+              </div>
+            ) : drives.length === 0 ? (
+              <p className="px-2 text-[11px] text-slate-500 dark:text-slate-400">
+                No host volumes returned. Choose a local folder below.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {drives.map((drive) => {
+                  const isSelected = volume?.mountPath === drive.mountPath && volume?.scanSource === 'server-live';
+                  return (
+                    <button
+                      key={drive.id}
+                      type="button"
+                      disabled={scanning}
+                      onClick={() => startLiveScan(drive.mountPath)}
+                      className={`w-full rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                        isSelected
+                          ? 'border-blue-600/40 bg-blue-50/50 dark:border-blue-500/40 dark:bg-blue-950/30'
+                          : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {drive.kind === 'mount' ? (
+                            <HardDrive className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          ) : (
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          )}
+                          <span className="truncate text-[12px] font-semibold text-slate-900 dark:text-slate-100">
+                            {drive.label}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {drive.totalCapacityBytes > 0
+                          ? `${formatBytes(drive.usedBytes)} / ${formatBytes(drive.totalCapacityBytes)}`
+                          : drive.mountPath}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Scan custom absolute host path */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (customPath.trim()) void startLiveScan(customPath.trim());
+              }}
+              className="mt-2 flex items-center gap-1"
+            >
+              <input
+                type="text"
+                value={customPath}
+                onChange={(e) => setCustomPath(e.target.value)}
+                placeholder="Path (e.g. /tmp)"
+                className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={scanning || !customPath.trim()}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                Scan
+              </button>
+            </form>
+
+            {/* Browser local folder picker (scans user's own PC!) */}
             <button
               type="button"
               disabled={scanning}
               onClick={handleScanLocalFolder}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              className="mt-1 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
             >
               <FolderOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <span>Scan Local Folder</span>
@@ -508,12 +712,14 @@ export default function App() {
           </div>
         </div>
 
-        {/* Quiet Footer Summary + Standalone Electron PDF Download */}
+        {/* Footer Summary + Standalone Electron PDF Download */}
         <div className="space-y-2 border-t border-slate-200 px-4 py-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <div className="flex items-center justify-between font-mono tabular-nums">
-            <span>{formatCount(volume.scanStats.filesScanned)} files</span>
-            <span>{formatDuration(volume.scanStats.durationMs)}</span>
-          </div>
+          {volume && (
+            <div className="flex items-center justify-between font-mono tabular-nums">
+              <span>{formatCount(volume.scanStats.filesScanned)} files</span>
+              <span>{formatDuration(volume.scanStats.durationMs)}</span>
+            </div>
+          )}
           <a
             href="/DiskScope-Electron-Desktop-Guide.pdf"
             download="DiskScope-Electron-Desktop-Guide.pdf"
@@ -527,9 +733,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar (Single Row) */}
+        {/* Top Bar */}
         <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:px-6 dark:border-slate-800 dark:bg-[#111827]">
-          {/* Left: Mobile Menu + Breadcrumbs */}
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -540,7 +745,7 @@ export default function App() {
               <Menu className="h-4 w-4" />
             </button>
 
-            {activeTab === 'analyzer' ? (
+            {volume && activeTab === 'analyzer' ? (
               <div className="flex min-w-0 items-center gap-1 text-[13px]">
                 <button
                   type="button"
@@ -579,19 +784,20 @@ export default function App() {
               </div>
             ) : (
               <div className="truncate font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100">
-                {navItems.find((n) => n.id === activeTab)?.label}
+                {volume ? navItems.find((n) => n.id === activeTab)?.label : 'Loading Real Storage Data'}
               </div>
             )}
           </div>
 
-          {/* Right: Compact Action Controls */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              disabled={scanning || volume.scanSource !== 'simulator'}
-              onClick={() => loadSimulatedDrive(volume.id)}
-              title="Re-scan active drive"
-              aria-label="Re-scan active drive"
+              disabled={scanning || !volume || volume.scanSource !== 'server-live'}
+              onClick={() => {
+                if (volume?.scanSource === 'server-live') void startLiveScan(volume.mountPath);
+              }}
+              title="Re-scan active path"
+              aria-label="Re-scan active path"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
@@ -609,8 +815,9 @@ export default function App() {
 
             <button
               type="button"
+              disabled={!volume}
               onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-8 items-center gap-2 rounded-lg bg-blue-600 px-3 text-[12px] font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="inline-flex h-8 items-center gap-2 rounded-lg bg-blue-600 px-3 text-[12px] font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-45 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>Queue</span>
@@ -623,11 +830,12 @@ export default function App() {
           </div>
         </header>
 
-        {/* Non-blocking Live Scan Progress Strip */}
-        {scanning && scanProgress && (
+        {/* Live Scan Progress Strip (when rescanning an already loaded volume) */}
+        {volume && scanning && scanProgress && (
           <div className="shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-2 text-[12px] text-blue-900 lg:px-6 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span className="font-medium capitalize">{scanProgress.phase}</span>
                 <span aria-hidden="true" className="opacity-50">·</span>
                 <span className="truncate font-mono text-[11px] opacity-80">{scanProgress.currentPath}</span>
@@ -650,20 +858,135 @@ export default function App() {
         {/* Scrollable Workspace Viewport */}
         <main className="flex-1 overflow-y-auto px-4 py-5 lg:px-6">
           <div className="mx-auto max-w-[1440px] space-y-5">
-            {activeTab === 'analyzer' && (
+            {/* Initial Loading State — shown strictly until real data finishes loading */}
+            {!volume && scanning && (
+              <div className="flex min-h-[65vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
+                <Loader2 className="h-8 w-8 animate-spin text-blue-600 dark:text-blue-400" />
+                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  Scanning real storage allocation...
+                </h1>
+                <p className="mt-1 max-w-md truncate font-mono text-[12px] text-slate-500 dark:text-slate-400">
+                  {scanProgress?.currentPath ?? 'Reading mounted drives and directory entries'}
+                </p>
+
+                <div className="mt-6 w-full max-w-md">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-blue-600 transition-all duration-150 dark:bg-blue-500"
+                      style={{ width: `${Math.max(4, scanProgress?.percent ?? 4)}%` }}
+                    />
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[12px] text-slate-600 dark:text-slate-300 tabular-nums">
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {formatCount(scanProgress?.filesScanned ?? 0)}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">files</div>
+                    </div>
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {formatBytes(scanProgress?.bytesScanned ?? 0)}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">scanned</div>
+                    </div>
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {formatCount(scanProgress?.filesPerSecond ?? 0)}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">files/s</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Real Error State (never falls back to dummy data) */}
+            {!volume && !scanning && scanError && (
+              <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
+                <AlertCircle className="h-8 w-8 text-red-600 dark:text-red-400" />
+                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  Unable to load live disk data
+                </h1>
+                <p className="mt-1.5 max-w-md text-[13px] text-slate-600 dark:text-slate-400">
+                  {scanError}
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void initializeLiveSession()}
+                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    <span>Retry Live Scan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleScanLocalFolder}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-[13px] font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <FolderOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <span>Scan Local Folder</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Empty Loaded State */}
+            {!volume && !scanning && !scanError && (
+              <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
+                <FolderOpen className="h-8 w-8 text-slate-400" />
+                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  Select a real volume or folder to scan
+                </h1>
+                <p className="mt-1 max-w-md text-[13px] text-slate-500 dark:text-slate-400">
+                  Pick any mounted drive from the sidebar or scan a local folder directly from your computer.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleScanLocalFolder}
+                  className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span>Scan Local Folder</span>
+                </button>
+              </div>
+            )}
+
+            {/* Real-Time Error Banner when rescanning while keeping previous real data */}
+            {volume && scanError && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/80 px-4 py-2.5 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+                <span>{scanError}</span>
+                <button
+                  type="button"
+                  onClick={() => setScanError(null)}
+                  className="text-red-600 hover:text-red-900 dark:text-red-400"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Truncation Notice for massive mounts */}
+            {volume?.scanStats.truncated && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                Deep scan stopped at the {formatCount(volume.scanStats.peakNodesInMemory)}-entry safety cap to keep the interface responsive. Drill into or scan a specific subfolder path for exact sub-directory totals.
+              </div>
+            )}
+
+            {/* Populated Real-Data Workspace */}
+            {volume && activeTab === 'analyzer' && (
               <>
-                {/* Allocation KPI Strip */}
                 <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
                   <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 md:grid-cols-4 md:divide-y-0 dark:divide-slate-800">
                     <div className="p-4">
-                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Used Space</div>
+                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Scanned Bytes</div>
                       <div className="mt-1 font-mono text-xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatBytes(volume.usedBytes)}
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {volume.scanSource === 'simulator'
+                        {volume.scanSource === 'server-live' && volume.totalCapacityBytes > 0
                           ? `of ${formatBytes(volume.totalCapacityBytes)} (${formatPercent(capacityUsedRatio)})`
-                          : `${formatCount(volume.scanStats.filesScanned)} local files`}
+                          : `${formatCount(volume.scanStats.filesScanned)} real files`}
                       </div>
                     </div>
 
@@ -924,7 +1247,7 @@ export default function App() {
               </>
             )}
 
-            {activeTab === 'smart-clean' && (
+            {volume && activeTab === 'smart-clean' && (
               <SmartCleanView
                 volume={volume}
                 queuedIds={queuedIds}
@@ -934,7 +1257,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'duplicates' && (
+            {volume && activeTab === 'duplicates' && (
               <DuplicatesView
                 volume={volume}
                 queuedIds={queuedIds}
@@ -944,7 +1267,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'large-stale' && (
+            {volume && activeTab === 'large-stale' && (
               <LargeStaleView
                 volume={volume}
                 queuedIds={queuedIds}
@@ -953,29 +1276,31 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'guardrails' && <GuardrailsView volume={volume} />}
+            {volume && activeTab === 'guardrails' && <GuardrailsView volume={volume} />}
           </div>
         </main>
       </div>
 
       {/* Cleanup Queue Slide-Over Drawer */}
-      <CleanupDrawer
-        open={drawerOpen}
-        volume={volume}
-        resolution={cleanupResolution}
-        trashHistory={trashHistory}
-        onClose={() => setDrawerOpen(false)}
-        onRemoveFromQueue={(id) =>
-          setQueuedIds((prev) => {
-            const next = new Set(prev);
-            next.delete(id);
-            return next;
-          })
-        }
-        onClearQueue={() => setQueuedIds(new Set())}
-        onExecuteCleanup={handleExecuteCleanup}
-        onRestoreEntry={handleRestoreEntry}
-      />
+      {volume && (
+        <CleanupDrawer
+          open={drawerOpen}
+          volume={volume}
+          resolution={cleanupResolution}
+          trashHistory={trashHistory}
+          onClose={() => setDrawerOpen(false)}
+          onRemoveFromQueue={(id) =>
+            setQueuedIds((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            })
+          }
+          onClearQueue={() => setQueuedIds(new Set())}
+          onExecuteCleanup={(mode) => void handleExecuteCleanup(mode)}
+          onRestoreEntry={(id) => void handleRestoreEntry(id)}
+        />
+      )}
 
       {/* Toast Notification with Optional Undo */}
       {toast && (
@@ -989,7 +1314,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                handleRestoreEntry(toast.undoEntryId!);
+                void handleRestoreEntry(toast.undoEntryId!);
                 setToast(null);
               }}
               className="font-semibold text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"

@@ -65,7 +65,7 @@ function makeTestVolume(os: 'windows' | 'macos' | 'linux' = 'windows'): ScanVolu
     totalCapacityBytes: 100 * GB,
     usedBytes: nodes.get(rootId)!.size,
     rootId,
-    scanSource: 'simulator',
+    scanSource: 'test-fixture',
     scannedAt: now,
     scanStats: {
       durationMs: 12,

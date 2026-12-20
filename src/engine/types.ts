@@ -1,6 +1,17 @@
 export type OperatingSystem = 'windows' | 'macos' | 'linux';
 export type DriveType = 'nvme' | 'ssd' | 'hdd';
-export type ScanSource = 'simulator' | 'local-fs-access' | 'local-webkit';
+export type ScanSource = 'server-live' | 'local-fs-access' | 'local-webkit' | 'test-fixture';
+
+export interface RealDriveInfo {
+  id: string;
+  label: string;
+  mountPath: string;
+  fileSystem: string;
+  totalCapacityBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  kind: 'mount' | 'directory';
+}
 
 export type FileCategory =
   | 'system'
@@ -41,7 +52,7 @@ export interface ArenaNode {
   protectedReason: string | null;
   protectedRuleId: string | null;
   childrenIds: number[];
-  /** Deterministic content fingerprint seed for simulated duplicate detection. */
+  /** Deterministic content fingerprint seed for test verification. */
   contentKey?: string;
   /** Present when scanning real local files in browser. */
   fileHandle?: File;
@@ -55,6 +66,7 @@ export interface ScanStats {
   filesPerSecond: number;
   peakNodesInMemory: number;
   engineLabel: string;
+  truncated?: boolean;
 }
 
 export interface ScanProgress {
