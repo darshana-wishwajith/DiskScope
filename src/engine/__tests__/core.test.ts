@@ -26,6 +26,12 @@ import {
   selectDuplicatePreset,
   filterLargeAndStaleFiles,
   generateCleanupScript,
+  collectDirectoryCandidates,
+  selectSafeInDirectory,
+  selectSmartCleanPreset,
+  groupNodesBySafety,
+  groupNodesByParentDir,
+  getCleanupReason,
 } from '../cleanup.ts';
 import type { ScanVolume } from '../types.ts';
 
@@ -257,4 +263,55 @@ test('large/stale filters and cleanup script generator behave safely', () => {
   assert.equal(script.filename, 'diskscope-cleanup.ps1');
   assert.equal(script.content.includes('ntoskrnl.exe'), false);
   assert.equal(script.content.includes('old.tmp'), true);
+});
+
+test('expanded classifier detects modern dev caches, build folders, OS clutter, and rotated logs', () => {
+  assert.equal(classifyNode('/home/dev/app/.vite/deps', 'deps', false, 'linux').category, 'build');
+  assert.equal(classifyNode('/home/dev/app/coverage', 'coverage', true, 'linux').category, 'build');
+  assert.equal(classifyNode('/home/dev/.cache/huggingface/hub/model.bin', 'model.bin', false, 'linux').category, 'caches');
+  assert.equal(classifyNode('/home/dev/app/tsconfig.tsbuildinfo', 'tsconfig.tsbuildinfo', false, 'linux').category, 'caches');
+  assert.equal(classifyNode('/Users/dev/Desktop/.DS_Store', '.DS_Store', false, 'macos').category, 'temp');
+  assert.equal(classifyNode('C:\\Users\\dev\\Pictures\\Thumbs.db', 'Thumbs.db', false, 'windows').category, 'temp');
+  assert.equal(classifyNode('/var/log/app.log.1.gz', 'app.log.1.gz', false, 'linux').category, 'logs');
+});
+
+test('directory candidate collection, safe presets, and grouping prevent double-counting and block protected paths', () => {
+  const vol = makeTestVolume();
+
+  // Direct children of C:\Users\dev (node_modules, AppData, Downloads, clip.mp4)
+  const direct = collectDirectoryCandidates(vol, 5, { recursive: false, expandMode: 'smart' });
+  assert.equal(direct.items.length, 4);
+
+  // Recursive smart mode collapses node_modules into a single reviewable group
+  const recSmart = collectDirectoryCandidates(vol, 5, { recursive: true, expandMode: 'smart' });
+  assert.ok(recSmart.items.some((n) => n.id === 6)); // node_modules dir
+  assert.ok(!recSmart.items.some((n) => n.id === 7)); // child pkg-a.js collapsed
+
+  // Recursive files mode exposes individual files for granular review
+  const recFiles = collectDirectoryCandidates(vol, 5, { recursive: true, expandMode: 'files' });
+  assert.ok(recFiles.items.some((n) => n.id === 7)); // pkg-a.js
+  assert.ok(recFiles.items.some((n) => n.id === 8)); // pkg-b.js
+
+  // Safe selector inside C:\ returns only safe non-protected Temp dir (id=10), never System32
+  const safeIds = selectSafeInDirectory(vol, vol.rootId, { recursive: true, includeReview: false });
+  assert.deepEqual(safeIds, [10]);
+
+  // Smart clean presets separate safe vs build vs installers accurately
+  assert.deepEqual(selectSmartCleanPreset(vol, 'safe'), [10]);
+  assert.deepEqual(selectSmartCleanPreset(vol, 'build'), [6]);
+  assert.equal(selectSmartCleanPreset(vol, 'installers').length, 3);
+  assert.equal(selectSmartCleanPreset(vol, 'all-recommended').includes(3), false); // never System32
+
+  // Grouping by safety and parent directory preserve accurate totals
+  const bySafety = groupNodesBySafety(recSmart.items);
+  assert.ok(bySafety.some((g) => g.safety === 'safe'));
+  assert.ok(bySafety.some((g) => g.safety === 'caution'));
+
+  const byParent = groupNodesByParentDir(vol, recFiles.items);
+  const downloadsGroup = byParent.find((g) => g.dirName === 'Downloads');
+  assert.ok(downloadsGroup && downloadsGroup.items.length === 3);
+
+  // Plain-language explanations exist for all tiers
+  assert.ok(getCleanupReason(vol.nodes.get(10)!).toLowerCase().includes('temporary'));
+  assert.equal(getCleanupReason(vol.nodes.get(3)!), vol.nodes.get(3)!.protectedReason);
 });

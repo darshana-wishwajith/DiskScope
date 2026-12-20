@@ -65,7 +65,7 @@ export function TreemapView({
   return (
     <div
       ref={containerRef}
-      className="relative w-full select-none overflow-hidden rounded-lg bg-slate-100/80 dark:bg-slate-900/70"
+      className="relative w-full select-none overflow-hidden rounded-lg bg-zinc-100/80 dark:bg-zinc-900/70"
       style={{ height }}
       onMouseLeave={() => {
         setHoveredRect(null);
@@ -79,7 +79,7 @@ export function TreemapView({
       }}
     >
       {rects.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+        <div className="flex h-full items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
           This folder contains no allocated bytes.
         </div>
       ) : (
@@ -153,7 +153,7 @@ export function TreemapView({
                           ? '#F8FAFC'
                           : '#0F172A'
                         : isDark
-                          ? '#0B1120'
+                          ? '#0D0F12'
                           : '#FFFFFF'
                   }
                   strokeWidth={isQueued ? 2.2 : isHovered ? 1.8 : 0.75}
@@ -187,24 +187,24 @@ export function TreemapView({
 
       {activeRect && pointerPos && (
         <div
-          className="pointer-events-none absolute z-20 w-60 rounded-lg border border-slate-200 bg-white/95 px-3 py-2.5 text-xs shadow-lg backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95"
+          className="pointer-events-none absolute z-20 w-60 rounded-lg border border-zinc-200 bg-white/95 px-3 py-2.5 text-xs shadow-lg backdrop-blur-sm dark:border-zinc-700 dark:bg-zinc-900/95"
           style={{
             left: Math.min(Math.max(8, pointerPos.x + 14), Math.max(8, width - 252)),
             top: Math.min(Math.max(8, pointerPos.y + 14), Math.max(8, height - 116)),
           }}
         >
-          <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-900 dark:text-zinc-100">
             {activeRect.isProtected && <Lock className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />}
             <span className="truncate">{activeRect.name}</span>
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
             <span>{CATEGORY_META[activeRect.category].label}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{formatBytes(activeRect.size)}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{formatPercent(activeRect.percent)}</span>
           </div>
-          <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
             <span className="font-mono tabular-nums">{formatCount(activeRect.fileCount)} files</span>
             <span>
               {activeRect.isOtherBucket

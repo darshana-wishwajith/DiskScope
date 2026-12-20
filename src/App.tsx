@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowUp,
+  ChevronDown,
   ChevronRight,
   Copy,
-  Download,
+  Eraser,
   Folder,
   FolderOpen,
   HardDrive,
@@ -17,18 +19,20 @@ import {
   Search,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   Sun,
   Trash2,
+  Usb,
   X,
 } from 'lucide-react';
 import {
   CATEGORY_META,
   type DeleteMode,
+  type DevicesResponse,
   type FileCategory,
-  type RealDriveInfo,
   type ScanProgress,
   type ScanVolume,
+  type StorageDeviceInfo,
+  type TelemetryPacket,
   type TrashEntry,
   type VisualizerLayout,
   type WorkspaceTab,
@@ -39,12 +43,13 @@ import {
   getCategoryBreakdown,
   restoreSnapshotToVolume,
 } from './engine/arenaTree';
-import { resolveCleanupQueue } from './engine/cleanup';
+import { resolveCleanupQueue, selectSmartCleanPreset } from './engine/cleanup';
 import {
   executeServerCleanup,
-  fetchRealDrives,
+  fetchStorageDevices,
   restoreServerTrash,
   scanLiveServerPath,
+  subscribeTelemetry,
 } from './engine/liveScanner';
 import {
   scanFromFileList,
@@ -64,7 +69,9 @@ import { SmartCleanView } from './components/SmartCleanView';
 import { DuplicatesView } from './components/DuplicatesView';
 import { LargeStaleView } from './components/LargeStaleView';
 import { GuardrailsView } from './components/GuardrailsView';
+import { DevicesView } from './components/DevicesView';
 import { CleanupDrawer } from './components/CleanupDrawer';
+import { ThroughputChart, type ThroughputPoint } from './components/TelemetryCharts';
 
 interface ToastMessage {
   id: number;
@@ -73,6 +80,7 @@ interface ToastMessage {
 }
 
 const THEME_STORAGE_KEY = 'diskscope:theme';
+const MAX_TELEMETRY_POINTS = 60;
 
 function getInitialDark(): boolean {
   if (typeof document !== 'undefined') {
@@ -81,16 +89,36 @@ function getInitialDark(): boolean {
   return false;
 }
 
+function shortDeviceKind(dev: StorageDeviceInfo): string {
+  switch (dev.kind) {
+    case 'nvme':
+      return 'NVMe';
+    case 'ssd':
+      return 'SSD';
+    case 'hdd':
+      return 'HDD';
+    case 'external':
+      return 'External';
+    case 'virtual':
+      return 'Host';
+    default:
+      return 'Disk';
+  }
+}
+
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDark);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('analyzer');
   const [visualizerLayout, setVisualizerLayout] = useState<VisualizerLayout>('dual');
 
-  // Real-time host drives & active scanned volume (NO dummy/simulated initial data)
-  const [drives, setDrives] = useState<RealDriveInfo[]>([]);
-  const [hostname, setHostname] = useState<string>('');
-  const [drivesLoading, setDrivesLoading] = useState(true);
+  // Real-time hardware devices, logical drives, and live telemetry (zero dummy data)
+  const [devicesData, setDevicesData] = useState<DevicesResponse | null>(null);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [expandedDeviceIds, setExpandedDeviceIds] = useState<Set<string>>(() => new Set());
+  const [telemetryHistory, setTelemetryHistory] = useState<ThroughputPoint[]>([]);
+  const [latestTelemetry, setLatestTelemetry] = useState<TelemetryPacket | null>(null);
+
   const [volume, setVolume] = useState<ScanVolume | null>(null);
   const [scanning, setScanning] = useState(true);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
@@ -113,7 +141,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
 
-  // Apply dual theme class to <html> and persist
+  // Sync dual theme class to <html>
   useEffect(() => {
     const root = document.documentElement;
     if (isDark) root.classList.add('dark');
@@ -125,12 +153,54 @@ export default function App() {
     }
   }, [isDark]);
 
+  // Subscribe to real-time read/write throughput & temperature telemetry stream
+  useEffect(() => {
+    const unsubscribe = subscribeTelemetry((packet) => {
+      setLatestTelemetry(packet);
+      const firstTemp =
+        packet.devices.find((d) => d.temperatureC !== null)?.temperatureC ?? null;
+      setTelemetryHistory((prev) => {
+        const next: ThroughputPoint[] = [
+          ...prev,
+          {
+            timestamp: packet.timestamp,
+            readBps: packet.totalReadBytesPerSec,
+            writeBps: packet.totalWriteBytesPerSec,
+            tempC: firstTemp,
+          },
+        ];
+        return next.length > MAX_TELEMETRY_POINTS
+          ? next.slice(next.length - MAX_TELEMETRY_POINTS)
+          : next;
+      });
+    });
+    return () => unsubscribe();
+  }, []);
+
   const showToast = useCallback((text: string, undoEntryId?: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ id: Date.now(), text, undoEntryId });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
     }, undoEntryId ? 6500 : 3400);
+  }, []);
+
+  const refreshDevices = useCallback(async (force = false) => {
+    setDevicesLoading(true);
+    try {
+      const data = await fetchStorageDevices(force);
+      setDevicesData(data);
+      setExpandedDeviceIds((prev) => {
+        if (prev.size > 0) return prev;
+        // Auto-expand first physical storage device so logical drives are immediately visible
+        const next = new Set<string>();
+        if (data.devices[0]) next.add(data.devices[0].id);
+        return next;
+      });
+      return data;
+    } finally {
+      setDevicesLoading(false);
+    }
   }, []);
 
   const startLiveScan = useCallback(
@@ -169,7 +239,7 @@ export default function App() {
         setCategoryFilter('all');
         setCustomPath(next.mountPath);
         showToast(
-          `Scanned ${formatCount(next.scanStats.filesScanned)} real files in ${formatDuration(next.scanStats.durationMs)}`,
+          `Scanned ${formatCount(next.scanStats.filesScanned)} files in ${formatDuration(next.scanStats.durationMs)}`,
         );
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
@@ -184,32 +254,29 @@ export default function App() {
     [showToast],
   );
 
-  // Initial real-time boot: fetch mounted drives and auto-scan default live directory
+  // Initial real-time boot: auto-detect storage devices + logical drives and scan default directory
   const initializeLiveSession = useCallback(async () => {
-    setDrivesLoading(true);
     setScanning(true);
     setScanError(null);
     try {
-      const data = await fetchRealDrives();
-      setDrives(data.drives);
-      setHostname(data.hostname);
-      setDrivesLoading(false);
-      if (data.defaultPath) {
-        await startLiveScan(data.defaultPath);
-      } else if (data.drives.length > 0) {
-        await startLiveScan(data.drives[0].mountPath);
+      const data = await refreshDevices(false);
+      const firstPath =
+        data.defaultPath ||
+        data.devices[0]?.logicalDrives[0]?.mountPath ||
+        data.quickDirs[0]?.mountPath;
+      if (firstPath) {
+        await startLiveScan(firstPath);
       } else {
         setScanning(false);
       }
     } catch (err) {
-      setDrivesLoading(false);
       setScanning(false);
       setScanError(
         (err as Error).message ||
           'Live backend unavailable. Use "Scan Local Folder" to analyze files directly from your computer.',
       );
     }
-  }, [startLiveScan]);
+  }, [refreshDevices, startLiveScan]);
 
   useEffect(() => {
     void initializeLiveSession();
@@ -217,6 +284,15 @@ export default function App() {
       scanAbortRef.current?.abort();
     };
   }, [initializeLiveSession]);
+
+  const toggleDeviceExpand = (id: string) => {
+    setExpandedDeviceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   // Derived data memoized over active real volume
   const breadcrumbs = useMemo(
@@ -277,7 +353,11 @@ export default function App() {
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.key === 'Escape' || e.key === 'Backspace') {
-        if (activeTab === 'analyzer' && currentFolder?.parentId !== null && currentFolder?.parentId !== undefined) {
+        if (
+          activeTab === 'analyzer' &&
+          currentFolder?.parentId !== null &&
+          currentFolder?.parentId !== undefined
+        ) {
           e.preventDefault();
           setFolderId(currentFolder.parentId);
           setHoveredNodeId(null);
@@ -392,6 +472,30 @@ export default function App() {
     } else {
       showToast('All matching items are already in the cleanup queue');
     }
+  };
+
+  const handleBatchUnqueue = (ids: number[]) => {
+    if (ids.length === 0) return;
+    setQueuedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  };
+
+  const handleQuickCleanSafe = () => {
+    if (!volume) return;
+    const safeIds = selectSmartCleanPreset(volume, 'safe');
+    if (safeIds.length === 0) {
+      showToast('No safe cache, temporary, or log files detected.');
+      return;
+    }
+    setQueuedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of safeIds) next.add(id);
+      return next;
+    });
+    setDrawerOpen(true);
   };
 
   const handleExecuteCleanup = async (mode: DeleteMode) => {
@@ -511,12 +615,30 @@ export default function App() {
     }
   };
 
-  const navItems: Array<{ id: WorkspaceTab; label: string; icon: typeof LayoutGrid; meta?: string }> = [
+  const handleSelectDevicePath = (mountPath: string) => {
+    setActiveTab('analyzer');
+    void startLiveScan(mountPath);
+  };
+
+  const navItems: Array<{
+    id: WorkspaceTab;
+    label: string;
+    icon: typeof LayoutGrid;
+    meta?: string;
+    alwaysEnabled?: boolean;
+  }> = [
     { id: 'analyzer', label: 'Analyzer', icon: LayoutGrid },
+    {
+      id: 'devices',
+      label: 'Devices & Health',
+      icon: Activity,
+      meta: devicesData ? `${devicesData.devices.length}` : undefined,
+      alwaysEnabled: true,
+    },
     {
       id: 'smart-clean',
       label: 'Smart Clean',
-      icon: Sparkles,
+      icon: Eraser,
       meta: volume ? formatBytes(stats.safeBytes) : undefined,
     },
     { id: 'duplicates', label: 'Duplicates', icon: Copy },
@@ -530,7 +652,7 @@ export default function App() {
       : 0;
 
   return (
-    <div className="flex h-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+    <div className="flex h-full overflow-hidden bg-[#F6F7F8] text-zinc-900 dark:bg-[#0D0F12] dark:text-zinc-100">
       {/* Hidden webkitdirectory fallback input for scanning user's own PC folders */}
       <input
         ref={fileInputRef}
@@ -544,24 +666,22 @@ export default function App() {
       {/* Mobile sidebar backdrop */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
 
-      {/* Left Sidebar (260px) */}
+      {/* Left Sidebar (272px, crisp hairline, NO footer telemetry or PDF download) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[260px] shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800 dark:bg-[#111827] ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[272px] shrink-0 flex-col border-r border-zinc-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-zinc-800 dark:bg-[#111317] ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Brand */}
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white dark:bg-blue-500">
-              <HardDrive className="h-4 w-4" />
-            </div>
-            <span className="font-display text-[16px] font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-100">
+        {/* Minimal Instrument Wordmark */}
+        <div className="flex h-13 shrink-0 items-center justify-between border-b border-zinc-200 px-4 dark:border-zinc-800">
+          <div className="flex items-center gap-2">
+            <HardDrive className="h-4 w-4 text-zinc-900 dark:text-zinc-100" />
+            <span className="font-display text-[15px] font-semibold tracking-tight text-zinc-900 whitespace-nowrap dark:text-zinc-100">
               DiskScope
             </span>
           </div>
@@ -569,15 +689,15 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(false)}
             aria-label="Close navigation"
-            className="rounded-md p-1 text-slate-400 hover:text-slate-700 lg:hidden dark:hover:text-slate-200"
+            className="rounded p-1 text-zinc-400 hover:text-zinc-700 lg:hidden dark:hover:text-zinc-200"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Navigation + Real Drives */}
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-          <nav className="space-y-0.5" aria-label="Primary workspace navigation">
+        {/* Navigation + Expandable Physical Storage Devices Tree */}
+        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+          <nav className="space-y-0.5" aria-label="Workspace navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -585,23 +705,27 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  disabled={!volume}
+                  disabled={!item.alwaysEnabled && !volume}
                   onClick={() => {
                     setActiveTab(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
-                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="h-4 w-4 shrink-0" />
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.meta && (
-                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                    <span
+                      className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                        active ? 'opacity-80' : 'text-zinc-400 dark:text-zinc-500'
+                      }`}
+                    >
                       {item.meta}
                     </span>
                   )}
@@ -610,76 +734,171 @@ export default function App() {
             })}
           </nav>
 
-          {/* Real Mounted Volumes & Directories */}
-          <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-            <div className="flex items-center justify-between px-2">
-              <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
-                Real Volumes
+          {/* Storage Devices Tree (SSD / NVMe / HDD / External -> expandable logical drives) */}
+          <div className="space-y-1.5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            <div className="flex items-center justify-between px-1.5">
+              <span className="text-[11px] font-semibold tracking-wide text-zinc-500 dark:text-zinc-400">
+                Storage Devices
               </span>
-              {hostname && (
-                <span className="max-w-[115px] truncate font-mono text-[10px] text-slate-400 dark:text-slate-500">
-                  {hostname}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => void refreshDevices(true)}
+                disabled={devicesLoading}
+                title="Refresh storage devices"
+                aria-label="Refresh storage devices"
+                className="rounded p-0.5 text-zinc-400 hover:text-zinc-800 disabled:opacity-40 dark:hover:text-zinc-200"
+              >
+                <RefreshCw className={`h-3 w-3 ${devicesLoading ? 'animate-spin' : ''}`} />
+              </button>
             </div>
 
-            {drivesLoading ? (
+            {devicesLoading && !devicesData ? (
               <div className="space-y-1.5 px-1">
-                {[0, 1, 2].map((i) => (
+                {[0, 1].map((i) => (
                   <div
                     key={i}
-                    className="h-12 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800/60"
+                    className="h-12 animate-pulse rounded-md bg-zinc-100 dark:bg-zinc-800/60"
                   />
                 ))}
               </div>
-            ) : drives.length === 0 ? (
-              <p className="px-2 text-[11px] text-slate-500 dark:text-slate-400">
-                No host volumes returned. Choose a local folder below.
+            ) : (devicesData?.devices.length ?? 0) === 0 ? (
+              <p className="px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                No storage devices detected.
               </p>
             ) : (
-              <div className="space-y-1.5">
-                {drives.map((drive) => {
-                  const isSelected = volume?.mountPath === drive.mountPath && volume?.scanSource === 'server-live';
+              <div className="space-y-1">
+                {devicesData!.devices.map((dev) => {
+                  const isExpanded = expandedDeviceIds.has(dev.id);
                   return (
-                    <button
-                      key={drive.id}
-                      type="button"
-                      disabled={scanning}
-                      onClick={() => startLiveScan(drive.mountPath)}
-                      className={`w-full rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
-                        isSelected
-                          ? 'border-blue-600/40 bg-blue-50/50 dark:border-blue-500/40 dark:bg-blue-950/30'
-                          : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          {drive.kind === 'mount' ? (
-                            <HardDrive className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                    <div key={dev.id} className="rounded-md">
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleDeviceExpand(dev.id)}
+                        className="flex w-full items-start gap-1.5 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                      >
+                        <span className="mt-0.5 shrink-0 text-zinc-400">
+                          {isExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
                           ) : (
-                            <Folder className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                            <ChevronRight className="h-3.5 w-3.5" />
                           )}
-                          <span className="truncate text-[12px] font-semibold text-slate-900 dark:text-slate-100">
-                            {drive.label}
-                          </span>
                         </span>
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {drive.totalCapacityBytes > 0
-                          ? `${formatBytes(drive.usedBytes)} / ${formatBytes(drive.totalCapacityBytes)}`
-                          : drive.mountPath}
-                      </div>
-                    </button>
+                        <span className="mt-0.5 shrink-0 text-zinc-600 dark:text-zinc-300">
+                          {dev.isExternal ? (
+                            <Usb className="h-3.5 w-3.5" />
+                          ) : (
+                            <HardDrive className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-[12px] font-semibold text-zinc-900 dark:text-zinc-100">
+                              {dev.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                              {shortDeviceKind(dev)}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                            <div
+                              className={`h-full rounded-full ${
+                                dev.allocatedPercent >= 90
+                                  ? 'bg-red-600'
+                                  : dev.allocatedPercent >= 75
+                                    ? 'bg-amber-500'
+                                    : 'bg-blue-600 dark:bg-blue-500'
+                              }`}
+                              style={{ width: `${Math.max(2, dev.allocatedPercent)}%` }}
+                            />
+                          </div>
+                          <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                            <span>{formatBytes(dev.usedBytes)} / {formatBytes(dev.totalCapacityBytes)}</span>
+                            <span>
+                              {dev.health.temperatureC !== null
+                                ? `${dev.health.temperatureC}°C`
+                                : dev.health.status === 'healthy'
+                                  ? 'OK'
+                                  : 'No SMART'}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+
+                      {/* Nested logical drives inside this physical device */}
+                      {isExpanded && (
+                        <div className="mt-0.5 ml-5 space-y-0.5 border-l border-zinc-200 pl-2.5 dark:border-zinc-800">
+                          {dev.logicalDrives.map((logical) => {
+                            const active =
+                              volume?.mountPath === logical.mountPath &&
+                              volume?.scanSource === 'server-live';
+                            return (
+                              <button
+                                key={logical.id}
+                                type="button"
+                                disabled={scanning}
+                                onClick={() => handleSelectDevicePath(logical.mountPath)}
+                                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left transition-colors disabled:opacity-50 ${
+                                  active
+                                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-[11px] font-medium">
+                                    {logical.label}
+                                  </div>
+                                  <div className="truncate font-mono text-[10px] opacity-75 tabular-nums">
+                                    {logical.fileSystem} · {formatPercent(logical.allocatedPercent / 100)}
+                                  </div>
+                                </div>
+                                <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                                  {formatBytes(logical.freeBytes)} free
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             )}
+          </div>
 
-            {/* Scan custom absolute host path */}
+          {/* Quick Directories & Custom Scan */}
+          <div className="space-y-1.5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+            <span className="block px-1.5 text-[11px] font-semibold tracking-wide text-zinc-500 dark:text-zinc-400">
+              Directories
+            </span>
+            <div className="space-y-0.5">
+              {(devicesData?.quickDirs ?? []).map((dir) => {
+                const active =
+                  volume?.mountPath === dir.mountPath && volume?.scanSource === 'server-live';
+                return (
+                  <button
+                    key={dir.id}
+                    type="button"
+                    disabled={scanning}
+                    onClick={() => handleSelectDevicePath(dir.mountPath)}
+                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:opacity-50 ${
+                      active
+                        ? 'bg-zinc-100 font-medium text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                    <span className="truncate">{dir.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (customPath.trim()) void startLiveScan(customPath.trim());
+                if (customPath.trim()) handleSelectDevicePath(customPath.trim());
               }}
               className="mt-2 flex items-center gap-1"
             >
@@ -688,59 +907,40 @@ export default function App() {
                 value={customPath}
                 onChange={(e) => setCustomPath(e.target.value)}
                 placeholder="Path (e.g. /tmp)"
-                className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
               />
               <button
                 type="submit"
                 disabled={scanning || !customPath.trim()}
-                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 Scan
               </button>
             </form>
 
-            {/* Browser local folder picker (scans user's own PC!) */}
             <button
               type="button"
               disabled={scanning}
               onClick={handleScanLocalFolder}
-              className="mt-1 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              className="mt-1 flex w-full items-center justify-center gap-2 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
             >
-              <FolderOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <FolderOpen className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
               <span>Scan Local Folder</span>
             </button>
           </div>
-        </div>
-
-        {/* Footer Summary + Standalone Electron PDF Download */}
-        <div className="space-y-2 border-t border-slate-200 px-4 py-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          {volume && (
-            <div className="flex items-center justify-between font-mono tabular-nums">
-              <span>{formatCount(volume.scanStats.filesScanned)} files</span>
-              <span>{formatDuration(volume.scanStats.durationMs)}</span>
-            </div>
-          )}
-          <a
-            href="/DiskScope-Electron-Desktop-Guide.pdf"
-            download="DiskScope-Electron-Desktop-Guide.pdf"
-            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Download className="h-3 w-3 shrink-0" />
-            <span>Electron Guide (PDF)</span>
-          </a>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:px-6 dark:border-slate-800 dark:bg-[#111827]">
+        {/* Top Header Bar */}
+        <header className="flex h-13 shrink-0 items-center justify-between gap-4 border-b border-zinc-200 bg-white px-4 lg:px-6 dark:border-zinc-800 dark:bg-[#111317]">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation menu"
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+              className="rounded p-1.5 text-zinc-600 hover:bg-zinc-100 lg:hidden dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -751,12 +951,15 @@ export default function App() {
                   type="button"
                   disabled={!canStepUp}
                   onClick={() => {
-                    if (currentFolder?.parentId !== null && currentFolder?.parentId !== undefined) {
+                    if (
+                      currentFolder?.parentId !== null &&
+                      currentFolder?.parentId !== undefined
+                    ) {
                       setFolderId(currentFolder.parentId);
                     }
                   }}
                   aria-label="Up one folder"
-                  className="mr-1 rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  className="mr-1 rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
                 </button>
@@ -765,14 +968,16 @@ export default function App() {
                     const isLast = idx === breadcrumbs.length - 1;
                     return (
                       <div key={crumb.id} className="flex items-center gap-1 shrink-0">
-                        {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-300 dark:text-slate-600" />}
+                        {idx > 0 && (
+                          <ChevronRight className="h-3.5 w-3.5 text-zinc-300 dark:text-zinc-600" />
+                        )}
                         <button
                           type="button"
                           onClick={() => setFolderId(crumb.id)}
                           className={`rounded px-1.5 py-0.5 text-[13px] whitespace-nowrap transition-colors ${
                             isLast
-                              ? 'font-semibold text-slate-900 dark:text-slate-100'
-                              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                              ? 'font-semibold text-zinc-900 dark:text-zinc-100'
+                              : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100'
                           }`}
                         >
                           {idx === 0 ? volume.label : crumb.name}
@@ -783,8 +988,8 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="truncate font-display text-[15px] font-semibold text-slate-900 dark:text-slate-100">
-                {volume ? navItems.find((n) => n.id === activeTab)?.label : 'Loading Real Storage Data'}
+              <div className="truncate font-display text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">
+                {navItems.find((n) => n.id === activeTab)?.label ?? 'Storage Analyzer'}
               </div>
             )}
           </div>
@@ -798,7 +1003,7 @@ export default function App() {
               }}
               title="Re-scan active path"
               aria-label="Re-scan active path"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
             </button>
@@ -808,7 +1013,7 @@ export default function App() {
               onClick={() => setIsDark((d) => !d)}
               title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
               aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
@@ -817,7 +1022,7 @@ export default function App() {
               type="button"
               disabled={!volume}
               onClick={() => setDrawerOpen(true)}
-              className="inline-flex h-8 items-center gap-2 rounded-lg bg-blue-600 px-3 text-[12px] font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-45 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
+              className="inline-flex h-8 items-center gap-2 rounded-md bg-blue-600 px-3 text-[12px] font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>Queue</span>
@@ -832,13 +1037,15 @@ export default function App() {
 
         {/* Live Scan Progress Strip (when rescanning an already loaded volume) */}
         {volume && scanning && scanProgress && (
-          <div className="shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-2 text-[12px] text-blue-900 lg:px-6 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
+          <div className="shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-2 text-[12px] text-blue-900 lg:px-6 dark:border-blue-900/50 dark:bg-blue-950/35 dark:text-blue-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span className="font-medium capitalize">{scanProgress.phase}</span>
-                <span aria-hidden="true" className="opacity-50">·</span>
-                <span className="truncate font-mono text-[11px] opacity-80">{scanProgress.currentPath}</span>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="truncate font-mono text-[11px] opacity-80">
+                  {scanProgress.currentPath}
+                </span>
               </div>
               <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums shrink-0">
                 <span>{formatCount(scanProgress.filesScanned)} files</span>
@@ -858,63 +1065,78 @@ export default function App() {
         {/* Scrollable Workspace Viewport */}
         <main className="flex-1 overflow-y-auto px-4 py-5 lg:px-6">
           <div className="mx-auto max-w-[1440px] space-y-5">
-            {/* Initial Loading State — shown strictly until real data finishes loading */}
-            {!volume && scanning && (
-              <div className="flex min-h-[65vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
-                <Loader2 className="h-8 w-8 animate-spin text-blue-600 dark:text-blue-400" />
-                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-                  Scanning real storage allocation...
+            {/* Devices & Health view works even while initial folder scan is still running */}
+            {activeTab === 'devices' && (
+              <DevicesView
+                devicesData={devicesData}
+                devicesLoading={devicesLoading}
+                telemetryHistory={telemetryHistory}
+                latestTelemetry={latestTelemetry}
+                activeScanPath={volume?.mountPath ?? null}
+                scanning={scanning}
+                isDark={isDark}
+                onRefreshDevices={() => void refreshDevices(true)}
+                onScanPath={handleSelectDevicePath}
+              />
+            )}
+
+            {/* Initial Loading State on Analyzer — shown strictly until real data finishes loading */}
+            {activeTab !== 'devices' && !volume && scanning && (
+              <div className="flex min-h-[65vh] flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-[#13161B]">
+                <Loader2 className="h-7 w-7 animate-spin text-blue-600 dark:text-blue-400" />
+                <h1 className="mt-4 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  Scanning real storage devices &amp; allocation
                 </h1>
-                <p className="mt-1 max-w-md truncate font-mono text-[12px] text-slate-500 dark:text-slate-400">
-                  {scanProgress?.currentPath ?? 'Reading mounted drives and directory entries'}
+                <p className="mt-1 max-w-md truncate font-mono text-[12px] text-zinc-500 dark:text-zinc-400">
+                  {scanProgress?.currentPath ?? 'Detecting SSDs, HDDs, and mounted volumes'}
                 </p>
 
                 <div className="mt-6 w-full max-w-md">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
                     <div
                       className="h-full rounded-full bg-blue-600 transition-all duration-150 dark:bg-blue-500"
                       style={{ width: `${Math.max(4, scanProgress?.percent ?? 4)}%` }}
                     />
                   </div>
-                  <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[12px] text-slate-600 dark:text-slate-300 tabular-nums">
+                  <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[12px] text-zinc-600 dark:text-zinc-300 tabular-nums">
                     <div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                         {formatCount(scanProgress?.filesScanned ?? 0)}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">files</div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">files</div>
                     </div>
                     <div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                         {formatBytes(scanProgress?.bytesScanned ?? 0)}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">scanned</div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">scanned</div>
                     </div>
                     <div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                         {formatCount(scanProgress?.filesPerSecond ?? 0)}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">files/s</div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">files/s</div>
                     </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Real Error State (never falls back to dummy data) */}
-            {!volume && !scanning && scanError && (
-              <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
-                <AlertCircle className="h-8 w-8 text-red-600 dark:text-red-400" />
-                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {/* Real Error State */}
+            {activeTab !== 'devices' && !volume && !scanning && scanError && (
+              <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-[#13161B]">
+                <AlertCircle className="h-7 w-7 text-red-600 dark:text-red-400" />
+                <h1 className="mt-4 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
                   Unable to load live disk data
                 </h1>
-                <p className="mt-1.5 max-w-md text-[13px] text-slate-600 dark:text-slate-400">
+                <p className="mt-1.5 max-w-md text-[13px] text-zinc-600 dark:text-zinc-400">
                   {scanError}
                 </p>
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
                     onClick={() => void initializeLiveSession()}
-                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+                    className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700"
                   >
                     <RefreshCw className="h-4 w-4" />
                     <span>Retry Live Scan</span>
@@ -922,7 +1144,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleScanLocalFolder}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-[13px] font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-2 rounded-md border border-zinc-200 bg-white px-4 py-2 text-[13px] font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
                   >
                     <FolderOpen className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                     <span>Scan Local Folder</span>
@@ -931,30 +1153,9 @@ export default function App() {
               </div>
             )}
 
-            {/* Empty Loaded State */}
-            {!volume && !scanning && !scanError && (
-              <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-[#111827]">
-                <FolderOpen className="h-8 w-8 text-slate-400" />
-                <h1 className="mt-4 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-                  Select a real volume or folder to scan
-                </h1>
-                <p className="mt-1 max-w-md text-[13px] text-slate-500 dark:text-slate-400">
-                  Pick any mounted drive from the sidebar or scan a local folder directly from your computer.
-                </p>
-                <button
-                  type="button"
-                  onClick={handleScanLocalFolder}
-                  className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  <span>Scan Local Folder</span>
-                </button>
-              </div>
-            )}
-
-            {/* Real-Time Error Banner when rescanning while keeping previous real data */}
+            {/* Real-Time Error Banner while preserving previous real data */}
             {volume && scanError && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/80 px-4 py-2.5 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+              <div className="flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50/80 px-4 py-2.5 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
                 <span>{scanError}</span>
                 <button
                   type="button"
@@ -966,64 +1167,107 @@ export default function App() {
               </div>
             )}
 
-            {/* Truncation Notice for massive mounts */}
-            {volume?.scanStats.truncated && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                Deep scan stopped at the {formatCount(volume.scanStats.peakNodesInMemory)}-entry safety cap to keep the interface responsive. Drill into or scan a specific subfolder path for exact sub-directory totals.
+            {/* Truncation Notice */}
+            {activeTab !== 'devices' && volume?.scanStats.truncated && (
+              <div className="rounded-md border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                Deep scan stopped at the {formatCount(volume.scanStats.peakNodesInMemory)}-entry safety cap. Drill into or scan a specific subfolder for exact sub-directory totals.
               </div>
             )}
 
-            {/* Populated Real-Data Workspace */}
+            {/* Populated Analyzer View */}
             {volume && activeTab === 'analyzer' && (
               <>
-                <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
-                  <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 md:grid-cols-4 md:divide-y-0 dark:divide-slate-800">
-                    <div className="p-4">
-                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Scanned Bytes</div>
-                      <div className="mt-1 font-mono text-xl font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatBytes(volume.usedBytes)}
+                {/* Top Metrics + Live Mini Throughput Strip */}
+                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
+                  <div className="grid grid-cols-1 divide-y divide-zinc-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-zinc-800">
+                    <div className="grid grid-cols-2 divide-x divide-y divide-zinc-200 sm:grid-cols-4 sm:divide-y-0 lg:col-span-8 dark:divide-zinc-800">
+                      <div className="p-4">
+                        <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Allocated Bytes
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                          {formatBytes(volume.usedBytes)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                          {volume.scanSource === 'server-live' && volume.totalCapacityBytes > 0
+                            ? `of ${formatBytes(volume.totalCapacityBytes)} (${formatPercent(capacityUsedRatio)})`
+                            : `${formatCount(volume.scanStats.filesScanned)} files`}
+                        </div>
                       </div>
-                      <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {volume.scanSource === 'server-live' && volume.totalCapacityBytes > 0
-                          ? `of ${formatBytes(volume.totalCapacityBytes)} (${formatPercent(capacityUsedRatio)})`
-                          : `${formatCount(volume.scanStats.filesScanned)} real files`}
+
+                      <div className="p-4">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                            Safe to Clean
+                          </span>
+                          {stats.safeBytes > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleQuickCleanSafe}
+                              className="text-[11px] font-medium text-emerald-700 hover:underline whitespace-nowrap shrink-0 dark:text-emerald-400"
+                            >
+                              Clean
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {formatBytes(stats.safeBytes)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Caches · Temp · Logs
+                        </div>
+                      </div>
+
+                      <div className="p-4">
+                        <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Reviewable
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                          {formatBytes(stats.reviewBytes)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Build · Installers
+                        </div>
+                      </div>
+
+                      <div className="p-4">
+                        <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Protected System
+                        </div>
+                        <div className="mt-1 font-mono text-lg font-semibold text-red-700 dark:text-red-400 tabular-nums">
+                          {formatBytes(stats.protectedBytes)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                          {volume.fileSystem.toUpperCase()} · locked
+                        </div>
                       </div>
                     </div>
 
-                    <div className="p-4">
-                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Safe to Clean</div>
-                      <div className="mt-1 font-mono text-xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatBytes(stats.safeBytes)}
+                    {/* Live Read/Write Sparkline */}
+                    <div className="flex flex-col justify-center p-3.5 lg:col-span-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('devices')}
+                          className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                        >
+                          Live I/O Throughput →
+                        </button>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        Caches · Temp · Logs
-                      </div>
-                    </div>
-
-                    <div className="p-4">
-                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Reviewable</div>
-                      <div className="mt-1 font-mono text-xl font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
-                        {formatBytes(stats.reviewBytes)}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        Build outputs · Installers
-                      </div>
-                    </div>
-
-                    <div className="p-4">
-                      <div className="text-[12px] text-slate-500 dark:text-slate-400">Protected System</div>
-                      <div className="mt-1 font-mono text-xl font-semibold text-red-700 dark:text-red-400 tabular-nums">
-                        {formatBytes(stats.protectedBytes)}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {formatDuration(volume.scanStats.durationMs)} · {formatCount(volume.scanStats.filesPerSecond)} files/s
+                      <div className="mt-1">
+                        <ThroughputChart
+                          history={telemetryHistory}
+                          isDark={isDark}
+                          height={44}
+                          compact
+                        />
                       </div>
                     </div>
                   </div>
 
                   {/* Proportional category bar */}
-                  <div className="border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-                    <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div className="border-t border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
+                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
                       {breakdown.map((cat) => (
                         <button
                           key={cat.category}
@@ -1042,7 +1286,7 @@ export default function App() {
                         />
                       ))}
                     </div>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                       {breakdown.slice(0, 7).map((cat) => (
                         <button
                           key={cat.category}
@@ -1059,11 +1303,11 @@ export default function App() {
                           }`}
                         >
                           <span
-                            className="h-2 w-2 rounded-sm shrink-0"
+                            className="h-2 w-2 rounded-[2px] shrink-0"
                             style={{ backgroundColor: isDark ? cat.colorDark : cat.colorLight }}
                           />
-                          <span className="text-slate-600 dark:text-slate-300">{cat.label}</span>
-                          <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="text-zinc-600 dark:text-zinc-300">{cat.label}</span>
+                          <span className="font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
                             {formatBytes(cat.bytes)}
                           </span>
                         </button>
@@ -1073,19 +1317,19 @@ export default function App() {
                 </section>
 
                 {/* Visualization Toolbar + Dual / Single Visuals */}
-                <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#111827]">
+                <section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#13161B]">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-[13px]">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
                         {currentFolder?.id === volume.rootId ? volume.label : currentFolder?.name}
                       </span>
-                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                      <span className="font-mono text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
+                      <span className="font-mono text-[12px] text-zinc-500 dark:text-zinc-400 tabular-nums">
                         {formatBytes(currentFolder?.size ?? 0)} · {formatCount(currentFolder?.fileCount ?? 0)} files
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80">
+                    <div className="flex items-center gap-0.5 rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-800/80">
                       {(
                         [
                           { id: 'dual', label: 'Dual View' },
@@ -1097,13 +1341,13 @@ export default function App() {
                           key={opt.id}
                           type="button"
                           onClick={() => setVisualizerLayout(opt.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                             visualizerLayout === opt.id
-                              ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-950 dark:text-slate-100'
-                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                              ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100'
+                              : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                           }`}
                         >
-                          {opt.id === 'dual' && <Layers className="h-3.5 w-3.5" />}
+                          {opt.id === 'dual' && <Layers className="h-3 w-3" />}
                           <span>{opt.label}</span>
                         </button>
                       ))}
@@ -1125,7 +1369,7 @@ export default function App() {
                             setHoveredNodeId(null);
                           }}
                           onToggleQueue={handleToggleQueue}
-                          height={336}
+                          height={332}
                         />
                       </div>
                       <div className="flex items-center justify-center xl:col-span-4">
@@ -1141,12 +1385,15 @@ export default function App() {
                             setHoveredNodeId(null);
                           }}
                           onStepUp={() => {
-                            if (currentFolder?.parentId !== null && currentFolder?.parentId !== undefined) {
+                            if (
+                              currentFolder?.parentId !== null &&
+                              currentFolder?.parentId !== undefined
+                            ) {
                               setFolderId(currentFolder.parentId);
                             }
                           }}
                           onToggleQueue={handleToggleQueue}
-                          size={320}
+                          size={316}
                         />
                       </div>
                     </div>
@@ -1184,7 +1431,10 @@ export default function App() {
                             setHoveredNodeId(null);
                           }}
                           onStepUp={() => {
-                            if (currentFolder?.parentId !== null && currentFolder?.parentId !== undefined) {
+                            if (
+                              currentFolder?.parentId !== null &&
+                              currentFolder?.parentId !== undefined
+                            ) {
                               setFolderId(currentFolder.parentId);
                             }
                           }}
@@ -1196,16 +1446,16 @@ export default function App() {
                   )}
                 </section>
 
-                {/* Synchronized Drill-Down File List */}
-                <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-                    <div className="flex items-center gap-2 text-[13px] font-medium text-slate-900 dark:text-slate-100">
+                {/* Synchronized Drill-Down File List with Grouped/Separate Review */}
+                <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
                       <span>Directory Contents</span>
                       {categoryFilter !== 'all' && (
                         <button
                           type="button"
                           onClick={() => setCategoryFilter('all')}
-                          className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                          className="inline-flex items-center gap-1 rounded bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200"
                         >
                           <span>{CATEGORY_META[categoryFilter].shortLabel}</span>
                           <X className="h-3 w-3" />
@@ -1214,13 +1464,13 @@ export default function App() {
                     </div>
 
                     <div className="relative w-full sm:w-64">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                       <input
                         type="search"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search current folder..."
-                        className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-[12px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        className="w-full rounded-md border border-zinc-200 bg-zinc-50 py-1.5 pl-8 pr-3 text-[12px] text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                       />
                     </div>
                   </div>
@@ -1238,6 +1488,9 @@ export default function App() {
                       setHoveredNodeId(null);
                     }}
                     onToggleQueue={handleToggleQueue}
+                    onBatchQueue={handleBatchQueue}
+                    onBatchUnqueue={handleBatchUnqueue}
+                    onOpenDrawer={() => setDrawerOpen(true)}
                     onResetFilters={() => {
                       setSearchQuery('');
                       setCategoryFilter('all');
@@ -1253,6 +1506,8 @@ export default function App() {
                 queuedIds={queuedIds}
                 onToggleQueue={handleToggleQueue}
                 onBatchQueue={handleBatchQueue}
+                onBatchUnqueue={handleBatchUnqueue}
+                onQuickCleanSafe={handleQuickCleanSafe}
                 onInspectFolder={handleInspectFolder}
               />
             )}
@@ -1272,6 +1527,8 @@ export default function App() {
                 volume={volume}
                 queuedIds={queuedIds}
                 onToggleQueue={handleToggleQueue}
+                onBatchQueue={handleBatchQueue}
+                onBatchUnqueue={handleBatchUnqueue}
                 onInspectFolder={handleInspectFolder}
               />
             )}
@@ -1296,10 +1553,45 @@ export default function App() {
               return next;
             })
           }
+          onRemoveGroupFromQueue={handleBatchUnqueue}
           onClearQueue={() => setQueuedIds(new Set())}
           onExecuteCleanup={(mode) => void handleExecuteCleanup(mode)}
           onRestoreEntry={(id) => void handleRestoreEntry(id)}
         />
+      )}
+
+      {/* Compact Batch Selection Action Bar */}
+      {volume && !drawerOpen && cleanupResolution.effectiveIds.length > 0 && (
+        <div
+          role="region"
+          aria-label="Selected cleanup actions"
+          className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-zinc-200 bg-white px-4 py-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+        >
+          <div className="flex items-center gap-2 text-[12px] whitespace-nowrap">
+            <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+              {formatCount(cleanupResolution.effectiveIds.length)} queued
+            </span>
+            <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
+            <span className="font-mono font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {formatBytes(cleanupResolution.totalReclaimBytes)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQueuedIds(new Set())}
+            className="text-[12px] font-medium text-zinc-500 hover:text-zinc-900 whitespace-nowrap dark:text-zinc-400 dark:hover:text-zinc-100"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0 dark:bg-blue-500 dark:hover:bg-blue-600"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Review &amp; Clean</span>
+          </button>
+        </div>
       )}
 
       {/* Toast Notification with Optional Undo */}
@@ -1307,7 +1599,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-[13px] text-slate-900 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          className={`fixed right-5 z-50 flex items-center gap-3 rounded-md border border-zinc-200 bg-white px-4 py-2.5 text-[13px] text-zinc-900 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 ${
+            !drawerOpen && cleanupResolution.effectiveIds.length > 0 ? 'bottom-20' : 'bottom-5'
+          }`}
         >
           <span>{toast.text}</span>
           {toast.undoEntryId && (

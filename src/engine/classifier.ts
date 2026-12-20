@@ -15,15 +15,32 @@ const BUILD_DIR_NAMES = new Set([
   'node_modules',
   'dist',
   'build',
+  'out',
   'target',
   '.next',
   '.nuxt',
   '.turbo',
+  '.vite',
+  '.parcel-cache',
+  '.angular',
+  '.svelte-kit',
+  '.output',
   '.gradle',
-  '__pycache__',
+  '.dart_tool',
+  '.mypy_cache',
+  '.ruff_cache',
   '.pytest_cache',
+  '.terraform',
+  '__pycache__',
   '.venv',
+  'coverage',
+  'storybook-static',
+  'playwright-report',
+  'test-results',
+  'bazel-bin',
+  'bazel-out',
   'deriveddata',
+  'pods',
   'obj',
   'cmake-build-debug',
   'cmake-build-release',
@@ -36,8 +53,15 @@ const CACHE_DIR_MARKERS = [
   '/npm-cache/',
   '/_cacache/',
   '/pip/cache/',
+  '/uv/cache/',
+  '/bun/install/cache/',
+  '/composer/cache/',
+  '/nuget/packages/',
+  '/cargo/registry/cache/',
+  '/go-build/',
+  '/huggingface/hub/',
+  '/torch/hub/',
   '/shadercache/',
-  '/dxCache/'.toLowerCase(),
   '/dxcache/',
   '/gpucache/',
   '/code cache/',
@@ -46,6 +70,9 @@ const CACHE_DIR_MARKERS = [
   '/yarn/cache/',
   '/homebrew/downloads/',
   '/softwaredistribution/download/',
+  '/thumbnails/',
+  '/.thumbnails/',
+  '/crashpad/',
 ];
 
 const TEMP_DIR_MARKERS = [
@@ -63,10 +90,12 @@ const TEMP_DIR_MARKERS = [
 
 const LOG_DIR_MARKERS = ['/logs/', '/log/', '/var/log/', '/diagnosticreports/', '/event logs/'];
 
+const OS_CLUTTER_FILES = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
+
 const INSTALLER_EXTS = new Set(['dmg', 'pkg', 'msi', 'exe', 'iso', 'appimage', 'deb', 'rpm', 'msix']);
 const TEMP_EXTS = new Set(['tmp', 'temp', 'bak', 'old', 'dmp', 'swp', 'part', 'crdownload', 'partial']);
 const LOG_EXTS = new Set(['log', 'out', 'etl', 'trace', 'wer']);
-const CACHE_EXTS = new Set(['cache', 'pch', 'ipch', 'pyc', 'pyo']);
+const CACHE_EXTS = new Set(['cache', 'pch', 'ipch', 'pyc', 'pyo', 'tsbuildinfo']);
 const MEDIA_EXTS = new Set([
   'mp4', 'mov', 'mkv', 'avi', 'webm', 'prores', 'mxf',
   'png', 'jpg', 'jpeg', 'webp', 'raw', 'dng', 'cr3', 'arw', 'psd', 'tif', 'tiff', 'heic',
@@ -115,7 +144,10 @@ export function classifyNode(
   const ext = isDir ? '' : extractExtension(lowerName);
 
   // Path-based smart junk detection (applies to files & folders)
-  if (hasMarker(lowerPath, TEMP_DIR_MARKERS) || (!isDir && TEMP_EXTS.has(ext))) {
+  if (
+    hasMarker(lowerPath, TEMP_DIR_MARKERS) ||
+    (!isDir && (TEMP_EXTS.has(ext) || OS_CLUTTER_FILES.has(lowerName)))
+  ) {
     return {
       category: 'temp',
       junkKind: 'temp',
@@ -137,7 +169,8 @@ export function classifyNode(
     };
   }
 
-  if (hasMarker(lowerPath, LOG_DIR_MARKERS) || (!isDir && LOG_EXTS.has(ext))) {
+  const isRotatedLog = !isDir && /\.log\.\d+(\.gz)?$/.test(lowerName);
+  if (hasMarker(lowerPath, LOG_DIR_MARKERS) || (!isDir && (LOG_EXTS.has(ext) || isRotatedLog))) {
     return {
       category: 'logs',
       junkKind: 'log',

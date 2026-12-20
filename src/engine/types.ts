@@ -1,6 +1,108 @@
 export type OperatingSystem = 'windows' | 'macos' | 'linux';
-export type DriveType = 'nvme' | 'ssd' | 'hdd';
+export type DriveType = 'nvme' | 'ssd' | 'hdd' | 'external' | 'virtual';
 export type ScanSource = 'server-live' | 'local-fs-access' | 'local-webkit' | 'test-fixture';
+export type HealthStatus = 'healthy' | 'warning' | 'critical' | 'unavailable';
+
+export interface LogicalDriveInfo {
+  id: string;
+  label: string;
+  devicePath: string;
+  mountPath: string;
+  fileSystem: string;
+  totalCapacityBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  allocatedPercent: number;
+  isSystem: boolean;
+  isReadOnly: boolean;
+}
+
+export interface SmartHealthInfo {
+  status: HealthStatus;
+  source: 'smartctl' | 'nvme-cli' | 'powershell' | 'sysfs' | 'none';
+  summary: string;
+  temperatureC: number | null;
+  wearPercent: number | null;
+  powerOnHours: number | null;
+  powerCycles: number | null;
+  reallocatedSectors: number | null;
+  uncorrectableErrors: number | null;
+  mediaErrors: number | null;
+  hostReadsBytes: number | null;
+  hostWritesBytes: number | null;
+  firmware: string | null;
+}
+
+export interface StorageDeviceInfo {
+  id: string;
+  name: string;
+  model: string;
+  devicePath: string;
+  kind: DriveType;
+  busType: string;
+  isExternal: boolean;
+  isVirtual: boolean;
+  serial: string | null;
+  totalCapacityBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  allocatedPercent: number;
+  health: SmartHealthInfo;
+  logicalDrives: LogicalDriveInfo[];
+}
+
+export interface QuickDirectoryInfo {
+  id: string;
+  label: string;
+  mountPath: string;
+  fileSystem: string;
+  totalCapacityBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+}
+
+export interface DevicesResponse {
+  os: OperatingSystem;
+  hostname: string;
+  kernel: string;
+  defaultPath: string;
+  virtualized: boolean;
+  sensorNote: string | null;
+  devices: StorageDeviceInfo[];
+  quickDirs: QuickDirectoryInfo[];
+  scannedAt: number;
+}
+
+export interface TelemetryDeviceSample {
+  deviceId: string;
+  readBytesPerSec: number;
+  writeBytesPerSec: number;
+  readIops: number;
+  writeIops: number;
+  temperatureC: number | null;
+  healthStatus: HealthStatus;
+}
+
+export interface TelemetryPacket {
+  timestamp: number;
+  source: 'diskstats' | 'iostat' | 'windows-perf' | 'process-io' | 'unavailable';
+  totalReadBytesPerSec: number;
+  totalWriteBytesPerSec: number;
+  totalReadIops: number;
+  totalWriteIops: number;
+  activeScanBytesPerSec: number;
+  devices: TelemetryDeviceSample[];
+}
+
+export interface BenchmarkResult {
+  deviceId: string;
+  targetPath: string;
+  blockSizeBytes: number;
+  writeBytesPerSec: number;
+  readBytesPerSec: number;
+  elapsedMs: number;
+  timestamp: number;
+}
 
 export interface RealDriveInfo {
   id: string;
@@ -211,6 +313,7 @@ export interface TrashEntry {
 
 export type WorkspaceTab =
   | 'analyzer'
+  | 'devices'
   | 'smart-clean'
   | 'duplicates'
   | 'large-stale'
@@ -337,8 +440,8 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     description: 'Git repositories, source files, notebooks, and configuration.',
     colorLight: '#475569',
     colorDark: '#94A3B8',
-    textLight: 'text-slate-700',
-    textDark: 'dark:text-slate-300',
+    textLight: 'text-zinc-700',
+    textDark: 'dark:text-zinc-300',
     defaultSafety: 'keep',
   },
   other: {
@@ -348,8 +451,8 @@ export const CATEGORY_META: Record<FileCategory, CategoryMeta> = {
     description: 'Uncategorized application data and binary assets.',
     colorLight: '#64748B',
     colorDark: '#64748B',
-    textLight: 'text-slate-600',
-    textDark: 'dark:text-slate-400',
+    textLight: 'text-zinc-600',
+    textDark: 'dark:text-zinc-400',
     defaultSafety: 'keep',
   },
 };

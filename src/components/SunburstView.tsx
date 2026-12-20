@@ -61,12 +61,12 @@ export function SunburstView({
 
   return (
     <div
-      className="relative flex w-full flex-col items-center justify-center rounded-lg bg-slate-100/80 py-2 dark:bg-slate-900/70"
+      className="relative flex w-full flex-col items-center justify-center rounded-lg bg-zinc-100/80 py-2 dark:bg-zinc-900/70"
       style={{ minHeight: size + 16 }}
       onMouseLeave={() => onHover(null)}
     >
       {arcs.length === 0 ? (
-        <div className="text-sm text-slate-500 dark:text-slate-400">
+        <div className="text-sm text-zinc-500 dark:text-zinc-400">
           No allocated subdirectories to chart.
         </div>
       ) : (
@@ -101,7 +101,7 @@ export function SunburstView({
                         ? '#F8FAFC'
                         : '#0F172A'
                       : isDark
-                        ? '#0B1120'
+                        ? '#0D0F12'
                         : '#FFFFFF'
                 }
                 strokeWidth={isQueued ? 2 : isHovered ? 1.8 : 1}
@@ -130,8 +130,8 @@ export function SunburstView({
             r={holeR}
             className={
               canStepUp
-                ? 'cursor-pointer fill-white stroke-slate-200 transition-colors hover:fill-slate-50 dark:fill-slate-900 dark:stroke-slate-700 dark:hover:fill-slate-800'
-                : 'fill-white stroke-slate-200 dark:fill-slate-900 dark:stroke-slate-800'
+                ? 'cursor-pointer fill-white stroke-zinc-200 transition-colors hover:fill-zinc-50 dark:fill-zinc-900 dark:stroke-zinc-700 dark:hover:fill-zinc-800'
+                : 'fill-white stroke-zinc-200 dark:fill-zinc-900 dark:stroke-zinc-800'
             }
             strokeWidth={1}
             onClick={() => {
@@ -149,13 +149,13 @@ export function SunburstView({
               {activeNode?.isProtected && hoveredNodeId !== null && (
                 <Lock className="mb-0.5 h-3 w-3 text-red-600 dark:text-red-400" />
               )}
-              <div className="max-w-full truncate font-mono text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="max-w-full truncate font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
                 {formatBytes(activeNode?.size ?? 0)}
               </div>
-              <div className="mt-0.5 max-w-full truncate px-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <div className="mt-0.5 max-w-full truncate px-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
                 {activeNode?.name ?? 'Root'}
               </div>
-              <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
                 {hoveredArc ? (
                   <span>{formatPercent(shareOfFolder)}</span>
                 ) : canStepUp ? (

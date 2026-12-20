@@ -1,25 +1,61 @@
 import { buildArenaNodes, type ArenaNodeInput } from './arenaTree';
 import type {
+  BenchmarkResult,
   DeleteMode,
+  DevicesResponse,
+  DriveType,
   DuplicatePipelineResult,
   OperatingSystem,
-  RealDriveInfo,
   ScanProgress,
   ScanVolume,
+  TelemetryPacket,
 } from './types';
 
-export interface LiveDrivesResponse {
-  os: OperatingSystem;
-  hostname: string;
-  defaultPath: string;
-  drives: RealDriveInfo[];
-}
-
-export async function fetchRealDrives(signal?: AbortSignal): Promise<LiveDrivesResponse> {
-  const res = await fetch('/api/drives', { signal });
+export async function fetchStorageDevices(
+  forceRefresh = false,
+  signal?: AbortSignal,
+): Promise<DevicesResponse> {
+  const url = forceRefresh ? '/api/devices?refresh=1' : '/api/devices';
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `Failed to load real drives (${res.status})`);
+    throw new Error(body.error || `Failed to detect storage devices (${res.status})`);
+  }
+  return res.json();
+}
+
+export function subscribeTelemetry(
+  onPacket: (packet: TelemetryPacket) => void,
+  onError?: () => void,
+): () => void {
+  const source = new EventSource('/api/telemetry/stream');
+  source.addEventListener('telemetry', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as TelemetryPacket;
+      onPacket(data);
+    } catch {
+      // Ignore malformed packet
+    }
+  });
+  source.addEventListener('error', () => {
+    onError?.();
+  });
+  return () => source.close();
+}
+
+export async function runDeviceBenchmark(
+  deviceId: string,
+  mountPath: string,
+  sizeMb = 16,
+): Promise<BenchmarkResult> {
+  const res = await fetch('/api/benchmark', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId, mountPath, sizeMb }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'Sequential speed benchmark failed');
   }
   return res.json();
 }
@@ -63,6 +99,7 @@ export function scanLiveServerPath(
             label: string;
             mountPath: string;
             os: OperatingSystem;
+            driveType?: DriveType;
             fileSystem: string;
             totalCapacityBytes: number;
             usedBytes: number;
@@ -83,7 +120,7 @@ export function scanLiveServerPath(
           label: payload.meta.label,
           mountPath: payload.meta.mountPath,
           os: payload.meta.os,
-          driveType: 'ssd',
+          driveType: payload.meta.driveType ?? 'virtual',
           fileSystem: payload.meta.fileSystem,
           totalCapacityBytes: payload.meta.totalCapacityBytes,
           usedBytes,
