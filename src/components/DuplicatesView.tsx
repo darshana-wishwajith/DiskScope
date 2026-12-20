@@ -27,6 +27,7 @@ export function DuplicatesView({
 }: DuplicatesViewProps) {
   const [result, setResult] = useState<DuplicatePipelineResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ pct: number; phase: string }>({
     pct: 0,
     phase: 'Grouping by exact size',
@@ -35,14 +36,22 @@ export function DuplicatesView({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
     findDuplicatesAsync(volume, 1024, (pct, phase) => {
       if (!cancelled) setProgress({ pct, phase });
-    }).then((res) => {
-      if (!cancelled) {
-        setResult(res);
-        setLoading(false);
-      }
-    });
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setResult(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setError(err.message || 'Failed to compute duplicates on real files.');
+          setLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -97,6 +106,10 @@ export function DuplicatesView({
           <Loader2 className="h-4 w-4 animate-spin text-blue-600 dark:text-blue-400" />
           <span>{progress.phase}</span>
           <span className="font-mono text-xs text-slate-500 tabular-nums">{progress.pct}%</span>
+        </div>
+      ) : error ? (
+        <div className="rounded-xl border border-red-200 bg-red-50/70 px-5 py-6 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+          {error}
         </div>
       ) : result ? (
         <>

@@ -1,4 +1,5 @@
 import type { ArenaNode, DuplicateGroup, DuplicatePipelineResult, ScanVolume } from './types';
+import { findServerDuplicates } from './liveScanner';
 
 export const PARTIAL_HASH_CHUNK_BYTES = 64 * 1024; // 64 KiB head + 64 KiB tail
 
@@ -195,16 +196,24 @@ async function computeFilePartialHash(file: File): Promise<string> {
 }
 
 /**
- * Asynchronous 3-stage duplicate finder that uses real File.slice() + Web Crypto
- * SHA-256 partial hashing when scanning local folders in the browser, and falls
- * back to the synchronous pipeline for simulated volumes.
+ * Asynchronous 3-stage duplicate finder:
+ *  - server-live: calls /api/duplicates for real disk SHA-256 partial + full hashing
+ *  - local browser folder: uses File.slice() + Web Crypto SHA-256 partial hashing
+ *  - test-fixture: runs synchronous pipeline over deterministic test nodes
  */
 export async function findDuplicatesAsync(
   volume: ScanVolume,
   minFileSizeBytes = 1024,
   onProgress?: (pct: number, phase: string) => void,
 ): Promise<DuplicatePipelineResult> {
-  if (volume.scanSource === 'simulator') {
+  if (volume.scanSource === 'server-live') {
+    onProgress?.(35, 'Hashing duplicate candidates on disk (64 KiB head + tail)');
+    const res = await findServerDuplicates(volume, minFileSizeBytes);
+    onProgress?.(100, 'Complete');
+    return res;
+  }
+
+  if (volume.scanSource === 'test-fixture') {
     onProgress?.(100, 'Complete');
     return findDuplicatesSync(volume, minFileSizeBytes);
   }
