@@ -115,6 +115,7 @@ export default function App() {
   // Real-time hardware devices, logical drives, and live telemetry (zero dummy data)
   const [devicesData, setDevicesData] = useState<DevicesResponse | null>(null);
   const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
   const [expandedDeviceIds, setExpandedDeviceIds] = useState<Set<string>>(() => new Set());
   const [telemetryHistory, setTelemetryHistory] = useState<ThroughputPoint[]>([]);
   const [latestTelemetry, setLatestTelemetry] = useState<TelemetryPacket | null>(null);
@@ -188,9 +189,11 @@ export default function App() {
   const refreshDevices = useCallback(
     async (force = false, silentError = false) => {
       setDevicesLoading(true);
+      setDevicesError(null);
       try {
         const data = await fetchStorageDevices(force);
         setDevicesData(data);
+        setDevicesError(null);
         setExpandedDeviceIds((prev) => {
           if (prev.size > 0) return prev;
           // Auto-expand first physical storage device so logical drives are immediately visible
@@ -200,8 +203,10 @@ export default function App() {
         });
         return data;
       } catch (err) {
+        const msg = (err as Error).message || 'Unable to detect storage devices.';
+        setDevicesError(msg);
         if (!silentError) {
-          showToast((err as Error).message || 'Unable to refresh storage devices.');
+          showToast(msg);
         }
         throw err;
       } finally {
@@ -777,9 +782,27 @@ export default function App() {
                 ))}
               </div>
             ) : (devicesData?.devices.length ?? 0) === 0 ? (
-              <p className="px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                No storage devices detected.
-              </p>
+              <div className="space-y-1.5 px-1.5">
+                <p
+                  className={`text-[11px] leading-snug ${
+                    devicesError
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                  }`}
+                >
+                  {devicesError
+                    ? 'Could not reach storage device service.'
+                    : 'No storage devices detected.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refreshDevices(true).catch(() => {})}
+                  className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              </div>
             ) : (
               <div className="space-y-1">
                 {devicesData!.devices.map((dev) => {
@@ -1085,6 +1108,7 @@ export default function App() {
               <DevicesView
                 devicesData={devicesData}
                 devicesLoading={devicesLoading}
+                devicesError={devicesError}
                 telemetryHistory={telemetryHistory}
                 latestTelemetry={latestTelemetry}
                 activeScanPath={volume?.mountPath ?? null}

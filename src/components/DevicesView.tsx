@@ -26,6 +26,7 @@ import { TemperatureChart, ThroughputChart, type ThroughputPoint } from './Telem
 interface DevicesViewProps {
   devicesData: DevicesResponse | null;
   devicesLoading: boolean;
+  devicesError?: string | null;
   telemetryHistory: ThroughputPoint[];
   latestTelemetry: TelemetryPacket | null;
   activeScanPath: string | null;
@@ -55,6 +56,7 @@ function deviceKindLabel(dev: StorageDeviceInfo): string {
 export function DevicesView({
   devicesData,
   devicesLoading,
+  devicesError,
   telemetryHistory,
   latestTelemetry,
   activeScanPath,
@@ -210,8 +212,18 @@ export function DevicesView({
             <span>Detecting SSDs, HDDs, and external storage devices...</span>
           </div>
         ) : devices.length === 0 ? (
-          <div className="py-12 text-center text-[13px] text-zinc-500 dark:text-zinc-400">
-            No storage devices detected.
+          <div className="space-y-3 py-12 px-4 text-center text-[13px] text-zinc-500 dark:text-zinc-400">
+            <p className={devicesError ? 'text-red-600 dark:text-red-400' : ''}>
+              {devicesError || 'No storage devices detected on this host.'}
+            </p>
+            <button
+              type="button"
+              onClick={onRefreshDevices}
+              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Retry Detection</span>
+            </button>
           </div>
         ) : (
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">

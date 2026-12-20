@@ -99,16 +99,72 @@ interface DfMount {
   isReadOnly: boolean;
 }
 
-async function readUnixMounts(): Promise<DfMount[]> {
-  let stdout = '';
+async function readProcMountsFallback(): Promise<DfMount[]> {
+  const mounts: DfMount[] = [];
+  const seen = new Set<string>();
+  const skipTypes = new Set(['proc', 'sysfs', 'devpts', 'cgroup', 'cgroup2', 'mqueue', 'securityfs', 'debugfs', 'tracefs', 'pstore', 'configfs', 'fusectl', 'binfmt_misc', 'hugetlbfs']);
+
   try {
-    const res = await execFileAsync('df', ['-PkT'], { timeout: 5000 });
-    stdout = res.stdout;
-  } catch (err) {
-    stdout = (err as { stdout?: string })?.stdout ?? '';
+    const raw = await fsp.readFile('/proc/mounts', 'utf8');
+    for (const line of raw.split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 3) continue;
+      const source = parts[0];
+      const mountPath = parts[1].replace(/\\040/g, ' ');
+      const fsType = parts[2];
+      if (!mountPath || seen.has(mountPath) || skipTypes.has(fsType)) continue;
+      if (
+        mountPath === '/dev' ||
+        mountPath === '/dev/shm' ||
+        mountPath.startsWith('/dev/') ||
+        mountPath.startsWith('/proc') ||
+        mountPath.startsWith('/sys')
+      ) {
+        continue;
+      }
+
+      const fsBytes = await getStatFsBytes(mountPath);
+      if (!fsBytes || fsBytes.total <= 0) continue;
+      seen.add(mountPath);
+
+      let isReadOnly = false;
+      try {
+        await fsp.access(mountPath, fs.constants.W_OK);
+      } catch {
+        isReadOnly = true;
+      }
+
+      mounts.push({
+        source,
+        fileSystem: fsType,
+        mountPath,
+        total: fsBytes.total,
+        used: fsBytes.used,
+        free: fsBytes.free,
+        isReadOnly,
+      });
+    }
+  } catch {
+    // /proc/mounts unavailable
   }
 
-  let hasTypeCol = true;
+  return mounts;
+}
+
+async function readUnixMounts(): Promise<DfMount[]> {
+  const hostOs = getHostOS();
+  let stdout = '';
+  let hasTypeCol = hostOs !== 'macos';
+
+  if (hasTypeCol) {
+    try {
+      const res = await execFileAsync('df', ['-PkT'], { timeout: 5000 });
+      stdout = res.stdout;
+    } catch (err) {
+      stdout = (err as { stdout?: string })?.stdout ?? '';
+    }
+  }
+
   if (!stdout.trim()) {
     hasTypeCol = false;
     try {
@@ -160,6 +216,18 @@ async function readUnixMounts(): Promise<DfMount[]> {
       isReadOnly,
     });
   }
+
+  // Fallback to pure Node.js /proc/mounts + statfs if df failed or returned empty (e.g. minimal/BusyBox container)
+  if (mounts.length === 0 && hostOs === 'linux') {
+    const procMounts = await readProcMountsFallback();
+    for (const m of procMounts) {
+      if (!seen.has(m.mountPath)) {
+        seen.add(m.mountPath);
+        mounts.push(m);
+      }
+    }
+  }
+
   return mounts;
 }
 
@@ -519,6 +587,55 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
     } catch {
       sensorNote = 'Unable to query Windows physical disk cmdlets; showing mounted volumes only.';
     }
+
+    // Fallback: enumerate real Windows drive letters via statfs / PSDrive if physical disk query returned nothing
+    if (devices.length === 0) {
+      const logicalDrives: LogicalDriveInfo[] = [];
+      for (let code = 65; code <= 90; code++) {
+        const letter = String.fromCharCode(code);
+        const root = `${letter}:\\`;
+        const fsBytes = await getStatFsBytes(root);
+        if (!fsBytes || fsBytes.total <= 0) continue;
+        logicalDrives.push({
+          id: `win:${letter}`,
+          label: `Local Disk (${letter}:)`,
+          devicePath: root,
+          mountPath: root,
+          fileSystem: 'NTFS',
+          totalCapacityBytes: fsBytes.total,
+          usedBytes: fsBytes.used,
+          freeBytes: fsBytes.free,
+          allocatedPercent: calcPct(fsBytes.used, fsBytes.total),
+          isSystem: letter === 'C',
+          isReadOnly: false,
+        });
+      }
+      if (logicalDrives.length > 0) {
+        const totalCap = logicalDrives.reduce((s, l) => s + l.totalCapacityBytes, 0);
+        const usedCap = logicalDrives.reduce((s, l) => s + l.usedBytes, 0);
+        const freeCap = logicalDrives.reduce((s, l) => s + l.freeBytes, 0);
+        sensorNote =
+          sensorNote ??
+          'Physical controller metadata requires administrator permissions. Showing detected Windows volumes.';
+        devices.push({
+          id: 'phys:win-volumes',
+          name: 'Windows Storage Volumes',
+          model: os.hostname(),
+          devicePath: logicalDrives[0].mountPath,
+          kind: 'ssd',
+          busType: 'LOCAL',
+          isExternal: false,
+          isVirtual: false,
+          serial: null,
+          totalCapacityBytes: totalCap,
+          usedBytes: usedCap,
+          freeBytes: freeCap,
+          allocatedPercent: calcPct(usedCap, totalCap),
+          health: emptyHealth(sensorNote),
+          logicalDrives,
+        });
+      }
+    }
   } else if (hostOs === 'linux') {
     const mounts = await readUnixMounts();
     const mountMap = new Map(mounts.map((m) => [m.mountPath, m]));
@@ -581,53 +698,82 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
       // lsblk unavailable — will fall back to real mounted filesystems below
     }
 
-    if (devices.length === 0 && mounts.length > 0) {
-      sensorNote = virtualizedHint
-        ? `Virtualized kernel (${kernel}) hides physical SSD/HDD controllers, SMART health, and thermal sensors. Showing real mounted filesystems.`
-        : 'No physical block devices exposed to this process. Showing real mounted filesystems.';
+    if (devices.length === 0) {
+      // Last-resort direct Node.js statfs probe so a running Linux host never reports 0 devices
+      if (mounts.length === 0) {
+        const probePaths = Array.from(new Set(['/', tmp, cwd]));
+        for (const p of probePaths) {
+          const fsBytes = await getStatFsBytes(p);
+          if (!fsBytes || fsBytes.total <= 0) continue;
+          let isReadOnly = false;
+          try {
+            await fsp.access(p, fs.constants.W_OK);
+          } catch {
+            isReadOnly = true;
+          }
+          mounts.push({
+            source: p,
+            fileSystem: 'fs',
+            mountPath: p,
+            total: fsBytes.total,
+            used: fsBytes.used,
+            free: fsBytes.free,
+            isReadOnly,
+          });
+        }
+      }
 
-      const logicalDrives: LogicalDriveInfo[] = mounts.map((m) => ({
-        id: `mount:${m.mountPath}`,
-        label: m.mountPath === '/' ? 'Root Filesystem (/)' : m.mountPath,
-        devicePath: m.source === 'none' ? m.fileSystem : m.source,
-        mountPath: m.mountPath,
-        fileSystem: m.fileSystem,
-        totalCapacityBytes: m.total,
-        usedBytes: m.used,
-        freeBytes: m.free,
-        allocatedPercent: calcPct(m.used, m.total),
-        isSystem: m.mountPath === '/',
-        isReadOnly: m.isReadOnly,
-      }));
+      if (mounts.length > 0) {
+        sensorNote = virtualizedHint
+          ? `Virtualized kernel (${kernel}) hides physical SSD/HDD controllers, SMART health, and thermal sensors. Showing real mounted filesystems.`
+          : 'No physical block devices exposed to this process. Showing real mounted filesystems.';
 
-      // Deduplicate capacity when overlay/tmp mounts share the same virtual backing pool
-      const rootMount = mounts.find((m) => m.mountPath === '/') ?? mounts[0];
-      const total = rootMount.total;
-      const used = rootMount.used;
-      const free = rootMount.free;
+        const logicalDrives: LogicalDriveInfo[] = mounts.map((m) => ({
+          id: `mount:${m.mountPath}`,
+          label: m.mountPath === '/' ? 'Root Filesystem (/)' : m.mountPath,
+          devicePath: m.source === 'none' ? m.fileSystem : m.source,
+          mountPath: m.mountPath,
+          fileSystem: m.fileSystem,
+          totalCapacityBytes: m.total,
+          usedBytes: m.used,
+          freeBytes: m.free,
+          allocatedPercent: calcPct(m.used, m.total),
+          isSystem: m.mountPath === '/',
+          isReadOnly: m.isReadOnly,
+        }));
 
-      devices.push({
-        id: 'virtual:host-fs',
-        name: virtualizedHint ? 'Host Virtual Filesystem' : 'Mounted Filesystem Pool',
-        model: `${os.hostname()} (${kernel})`,
-        devicePath: rootMount.mountPath,
-        kind: 'virtual',
-        busType: rootMount.fileSystem.toUpperCase(),
-        isExternal: false,
-        isVirtual: true,
-        serial: null,
-        totalCapacityBytes: total,
-        usedBytes: used,
-        freeBytes: free,
-        allocatedPercent: calcPct(used, total),
-        health: emptyHealth(sensorNote),
-        logicalDrives,
-      });
+        // Deduplicate capacity when overlay/tmp mounts share the same virtual backing pool
+        const rootMount = mounts.find((m) => m.mountPath === '/') ?? mounts[0];
+        const total = rootMount.total;
+        const used = rootMount.used;
+        const free = rootMount.free;
+
+        devices.push({
+          id: 'virtual:host-fs',
+          name: virtualizedHint ? 'Host Virtual Filesystem' : 'Mounted Filesystem Pool',
+          model: `${os.hostname()} (${kernel})`,
+          devicePath: rootMount.mountPath,
+          kind: 'virtual',
+          busType: rootMount.fileSystem.toUpperCase(),
+          isExternal: false,
+          isVirtual: true,
+          serial: null,
+          totalCapacityBytes: total,
+          usedBytes: used,
+          freeBytes: free,
+          allocatedPercent: calcPct(used, total),
+          health: emptyHealth(sensorNote),
+          logicalDrives,
+        });
+      }
     }
   } else {
-    // macOS real mounts
+    // macOS real mounts (separate internal volumes from /Volumes/* external drives)
     const mounts = await readUnixMounts();
-    const logicalDrives: LogicalDriveInfo[] = mounts.map((m) => ({
+    const internalMounts = mounts.filter((m) => !m.mountPath.startsWith('/Volumes/'));
+    const externalMounts = mounts.filter((m) => m.mountPath.startsWith('/Volumes/'));
+
+    const toLogical = (m: DfMount): LogicalDriveInfo => ({
       id: `mount:${m.mountPath}`,
       label: m.mountPath === '/' ? 'Macintosh HD (/)' : path.basename(m.mountPath) || m.mountPath,
       devicePath: m.source,
@@ -639,8 +785,9 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
       allocatedPercent: calcPct(m.used, m.total),
       isSystem: m.mountPath === '/',
       isReadOnly: m.isReadOnly,
-    }));
-    const rootMount = mounts.find((m) => m.mountPath === '/') ?? mounts[0];
+    });
+
+    const rootMount = internalMounts.find((m) => m.mountPath === '/') ?? internalMounts[0];
     if (rootMount) {
       devices.push({
         id: 'phys:mac-root',
@@ -657,7 +804,28 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         freeBytes: rootMount.free,
         allocatedPercent: calcPct(rootMount.used, rootMount.total),
         health: emptyHealth('Install smartmontools (brew install smartmontools) for SMART health & temperature.'),
-        logicalDrives,
+        logicalDrives: internalMounts.map(toLogical),
+      });
+    }
+
+    for (const ext of externalMounts) {
+      const label = path.basename(ext.mountPath) || ext.mountPath;
+      devices.push({
+        id: `ext:${ext.mountPath}`,
+        name: label,
+        model: ext.source,
+        devicePath: ext.source,
+        kind: 'external',
+        busType: 'EXTERNAL',
+        isExternal: true,
+        isVirtual: false,
+        serial: null,
+        totalCapacityBytes: ext.total,
+        usedBytes: ext.used,
+        freeBytes: ext.free,
+        allocatedPercent: calcPct(ext.used, ext.total),
+        health: emptyHealth('External volume SMART telemetry requires smartmontools or USB-SAT bridge support.'),
+        logicalDrives: [toLogical(ext)],
       });
     }
   }
@@ -702,8 +870,10 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
     scannedAt: Date.now(),
   };
 
-  cachedDevices = response;
-  cachedDevicesAt = Date.now();
+  if (devices.length > 0) {
+    cachedDevices = response;
+    cachedDevicesAt = Date.now();
+  }
   return response;
 }
 
