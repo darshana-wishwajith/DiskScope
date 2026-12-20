@@ -1,0 +1,607 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R 13 0 R 15 0 R 17 0 R] /Count 6 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Length 9021 >>
+stream
+0.04 0.07 0.13 rg
+0.00 644.00 612.00 148.00 re f
+0.23 0.51 0.96 rg
+44.00 750.00 28.00 3.50 re f
+BT /F2 8.8 Tf 0.58 0.72 0.96 rg 1 0 0 1 44.00 733.00 Tm (DISKSCOPE DESKTOP ENGINEERING GUIDE) Tj ET
+BT /F2 23 Tf 1 1 1 rg 1 0 0 1 44.00 702.00 Tm (Packaging DiskScope with Electron.js) Tj ET
+BT /F1 11.5 Tf 0.8 0.85 0.92 rg 1 0 0 1 44.00 680.00 Tm (Lightning-Fast Cross-Platform Storage Analyzer & Cleaner) Tj ET
+BT /F3 8.8 Tf 0.58 0.66 0.78 rg 1 0 0 1 44.00 661.00 Tm (Windows \(NTFS\)  .  macOS \(APFS\)  .  Linux \(ext4 / btrfs\)) Tj ET
+BT /F1 9 Tf 0.15 0.2 0.28 rg 1 0 0 1 44.00 622.00 Tm (This standalone blueprint walks you step-by-step through converting the DiskScope React web application into a) Tj ET
+BT /F1 9 Tf 0.15 0.2 0.28 rg 1 0 0 1 44.00 609.20 Tm (production-ready, cross-platform Electron.js desktop executable. Every core engine in DiskScope \(flat arena tree indexing,) Tj ET
+BT /F1 9 Tf 0.15 0.2 0.28 rg 1 0 0 1 44.00 596.40 Tm (cross-platform system path guardrails, rule-based junk classification, treemap/sunburst layout math, and the 3-stage) Tj ET
+BT /F1 9 Tf 0.15 0.2 0.28 rg 1 0 0 1 44.00 583.60 Tm (duplicate pipeline\) is pure TypeScript with zero browser DOM dependencies and runs unchanged inside Electron.) Tj ET
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 560.80 Tm (1. Why DiskScope Scans at Lightning Speed) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 555.30 m 568.00 555.30 l S
+0.94 0.96 0.98 rg
+0.6 w
+0.82 0.86 0.9 RG
+44.00 530.30 524.00 17.00 re B
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 50.00 535.30 Tm (Bottleneck in Legacy Scanners) Tj ET
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 228.00 535.30 Tm (DiskScope Solution) Tj ET
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 426.00 535.30 Tm (Performance Impact) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 503.60 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 518.30 Tm (Recursive nested JSON trees stall garbage) Tj ET
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 508.20 Tm (collection and UI cloning) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 518.30 Tm (Flat ArenaNode map with single-pass iterative) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 508.20 Tm (post-order roll-ups) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 518.30 Tm (50k+ nodes indexed and rolled up in) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 508.20 Tm (~1s; zero stack overflow) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 476.90 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 491.60 Tm (Synchronous fs walks freeze the Electron) Tj ET
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 481.50 Tm (renderer window) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 491.60 Tm (Off-thread Node worker_threads with 60ms) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 481.50 Tm (throttled IPC progress batches) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 491.60 Tm (UI stays responsive at 60 FPS during) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 481.50 Tm (deep SSD/HDD scans) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 450.20 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 464.90 Tm (Full-file MD5/SHA-256 hashing reads 100) Tj ET
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 454.80 Tm (GB+ of media end-to-end) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 464.90 Tm (3-stage funnel: exact size bucket -> 64 KiB) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 454.80 Tm (head+tail partial hash -> full verify) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 464.90 Tm (Skips 99%+ of disk I/O bytes on large) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 454.80 Tm (files and videos) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 423.50 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 438.20 Tm (Rendering thousands of tiny treemap DOM) Tj ET
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 428.10 Tm (boxes destroys frame rate) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 438.20 Tm (Viewport-culled squarified treemap merges dust) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 428.10 Tm (slices into "smaller items") Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 438.20 Tm (Bounded SVG node count with) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 428.10 Tm (instant hover & drill-down) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 396.80 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 411.50 Tm (Aggressive parallelism causes seek thrashing) Tj ET
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 401.40 Tm (on spinning HDDs) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 411.50 Tm (Drive-aware concurrency: 4-8 workers on NVMe,) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 228.00 401.40 Tm (1 sequential worker on HDD) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 411.50 Tm (Optimal throughput for both modern) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 426.00 401.40 Tm (SSDs and mechanical drives) Tj ET
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 381.80 Tm (2. Electron Process Architecture) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 376.30 m 568.00 376.30 l S
+0.12 0.16 0.23 rg
+44.00 352.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 356.30 Tm (System Boundary & IPC Flow) Tj ET
+0.05 0.07 0.12 rg
+44.00 184.50 524.00 167.80 re f
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 339.80 Tm (+----------------------------------------------------------------------------+) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 331.20 Tm (|  Renderer Process \(Existing DiskScope React + Vite dist/index.html\)        |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 322.60 Tm (|  - Treemap, Sunburst, Drill-Down List, Smart Clean, Duplicates             |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 314.00 Tm (|  - Calls typed window.diskscopeNative.* \(zero direct Node.js access\)       |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 305.40 Tm (+-------------------------------------+--------------------------------------+) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 296.80 Tm (                                      | contextBridge \(IPC, isolated\)) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 288.20 Tm (+-------------------------------------v--------------------------------------+) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 279.60 Tm (|  Main Process \(electron/main.ts\)                                           |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 271.00 Tm (|  - Re-validates every delete path via checkProtectedPath\(\)                 |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 262.40 Tm (|  - Moves files safely via native shell.trashItem\(\)                         |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 253.80 Tm (|  - Spawns worker threads & forwards throttled scan progress events         |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 245.20 Tm (+-------------------------------------+--------------------------------------+) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 236.60 Tm (                                      | worker_threads / napi-rs) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 228.00 Tm (+-------------------------------------v--------------------------------------+) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 219.40 Tm (|  Scanner Worker \(electron/scanner-worker.ts\)                               |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 210.80 Tm (|  - Streaming fs.opendir\({ bufferSize: 128 }\), skips symlinks               |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 202.20 Tm (|  - Optional Rust napi-rs addon: NTFS MFT / getattrlistbulk / io_uring      |) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 193.60 Tm (+----------------------------------------------------------------------------+) Tj ET
+0.94 0.96 1 rg
+0.8 w
+0.75 0.84 0.98 RG
+44.00 95.50 524.00 78.00 re B
+BT /F2 8.6 Tf 0.12 0.25 0.56 rg 1 0 0 1 55.00 160.50 Tm (Guide Contents \(6 Pages\)) Tj ET
+BT /F1 7.9 Tf 0.2 0.3 0.5 rg 1 0 0 1 55.00 149.00 Tm (Page 2: Project setup, vite.config.ts, tsconfig.electron.json, package.json & scanner adapter wiring) Tj ET
+BT /F1 7.9 Tf 0.2 0.3 0.5 rg 1 0 0 1 55.00 137.60 Tm (Page 3: Complete multithreaded electron/scanner-worker.ts listing) Tj ET
+BT /F1 7.9 Tf 0.2 0.3 0.5 rg 1 0 0 1 55.00 126.20 Tm (Page 4: Secure context-isolated electron/preload.ts bridge & IPC security rules) Tj ET
+BT /F1 7.9 Tf 0.2 0.3 0.5 rg 1 0 0 1 55.00 114.80 Tm (Page 5: Complete electron/main.ts with native shell.trashItem\(\) & guardrail enforcement) Tj ET
+BT /F1 7.9 Tf 0.2 0.3 0.5 rg 1 0 0 1 55.00 103.40 Tm (Page 6: Cross-platform electron-builder.yml, Rust native acceleration roadmap & release checklist) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 1 of 6) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 6113 >>
+stream
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 744.00 Tm (3. Step-by-Step Setup & Configuration) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 738.50 m 568.00 738.50 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 726.50 Tm (Start from your existing DiskScope project folder. Because Vite outputs a clean static bundle in dist/, wrapping it in) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 713.90 Tm (Electron requires zero UI rewrites-just three focused TypeScript files under electron/ and two small configuration updates.) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 693.30 Tm (3.1 Install Electron & Packaging Dependencies) Tj ET
+0.12 0.16 0.23 rg
+44.00 669.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 673.30 Tm (Terminal) Tj ET
+0.05 0.07 0.12 rg
+44.00 638.50 524.00 30.80 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 656.80 Tm (npm install -D electron electron-builder vite-plugin-electron typescript) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 647.90 Tm (npm test   # Confirm all 14 unit and integration tests pass before packaging) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 623.50 Tm (3.2 Update vite.config.ts for file:// Asset Resolution) Tj ET
+0.12 0.16 0.23 rg
+44.00 599.50 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 603.50 Tm (vite.config.ts \(excerpt\)) Tj ET
+0.05 0.07 0.12 rg
+44.00 515.30 524.00 84.20 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 587.00 Tm (import { defineConfig } from 'vite';) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 578.10 Tm (import react from '@vitejs/plugin-react';) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 569.20 Tm (import tailwindcss from '@tailwindcss/vite';) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 560.30 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 551.40 Tm (export default defineConfig\({) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 542.50 Tm (  base: "./",  // Required so dist/assets resolve inside packaged Electron apps) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 533.60 Tm (  plugins: [react\(\), tailwindcss\(\)],) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 524.70 Tm (}\);) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 500.30 Tm (3.3 Add tsconfig.electron.json) Tj ET
+0.12 0.16 0.23 rg
+44.00 476.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 480.30 Tm (tsconfig.electron.json) Tj ET
+0.05 0.07 0.12 rg
+44.00 347.60 524.00 128.70 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 463.80 Tm ({) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 454.90 Tm (  "compilerOptions": {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 446.00 Tm (    "target": "ES2022",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 437.10 Tm (    "module": "CommonJS",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 428.20 Tm (    "moduleResolution": "node",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 419.30 Tm (    "outDir": "dist-electron",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 410.40 Tm (    "rootDir": ".",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 401.50 Tm (    "esModuleInterop": true,) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 392.60 Tm (    "strict": true,) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 383.70 Tm (    "skipLibCheck": true) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 374.80 Tm (  },) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 365.90 Tm (  "include": ["electron/**/*.ts", "src/engine/guardrails.ts", "src/engine/format.ts", "src/engine/types.ts"]) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 357.00 Tm (}) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 332.60 Tm (3.4 Update package.json Scripts) Tj ET
+0.12 0.16 0.23 rg
+44.00 308.60 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 312.60 Tm (package.json \(excerpt\)) Tj ET
+0.05 0.07 0.12 rg
+44.00 233.30 524.00 75.30 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 296.10 Tm ({) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 287.20 Tm (  "main": "dist-electron/electron/main.js",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 278.30 Tm (  "scripts": {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 269.40 Tm (    "build:electron": "tsc -p tsconfig.electron.json",) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 260.50 Tm (    "desktop:pack": "npm run build && npm run build:electron && electron-builder") Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 251.60 Tm (  }) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 242.70 Tm (}) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 218.30 Tm (3.5 Swap the Web Scanner Adapter for Electron IPC) Tj ET
+0.12 0.16 0.23 rg
+44.00 194.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 198.30 Tm (src/engine/localScanner.ts \(integration snippet\)) Tj ET
+0.05 0.07 0.12 rg
+44.00 119.00 524.00 75.30 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 181.80 Tm (export function isElectronDesktop\(\): boolean {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 172.90 Tm (  return typeof window !== 'undefined' && 'diskscopeNative' in window;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 164.00 Tm (}) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 155.10 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 146.20 Tm (// When running inside Electron, invoke the multithreaded native scanner:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 137.30 Tm (// const result = await window.diskscopeNative.startScan\(mountPath\);) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 128.40 Tm (// Then pass result.nodes directly into buildArenaNodes\(result.nodes, os\);) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 769 Tm (DiskScope - Electron.js Desktop Migration & High-Speed Architecture Guide) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 763 m 568 763 l S
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 2 of 6) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 7731 >>
+stream
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 744.00 Tm (4. Multithreaded Scanner Worker \(electron/scanner-worker.ts\)) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 738.50 m 568.00 738.50 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 726.50 Tm (Runs outside the UI thread using Node worker_threads and async fs.opendir\(\) with buffered directory reads. Skips symbolic) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 713.90 Tm (links to avoid infinite cycles, handles permission-denied OS folders cleanly, and throttles progress events to 60ms intervals.) Tj ET
+0.12 0.16 0.23 rg
+44.00 685.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 689.30 Tm (electron/scanner-worker.ts) Tj ET
+0.05 0.07 0.12 rg
+44.00 78.90 524.00 606.40 re f
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 672.80 Tm (import { parentPort, workerData } from 'node:worker_threads';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 664.20 Tm (import fs from 'node:fs/promises';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 655.60 Tm (import path from 'node:path';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 647.00 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 638.40 Tm (interface FlatNode {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 629.80 Tm (  id: number;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 621.20 Tm (  parentId: number | null;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 612.60 Tm (  name: string;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 604.00 Tm (  path: string;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 595.40 Tm (  isDir: boolean;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 586.80 Tm (  size: number;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 578.20 Tm (  lastModified: number;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 569.60 Tm (}) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 561.00 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 552.40 Tm (const { rootPath } = workerData as { rootPath: string };) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 543.80 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 535.20 Tm (async function scanVolume\(\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 526.60 Tm (  const nodes: FlatNode[] = [) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 518.00 Tm (    { id: 0, parentId: null, name: rootPath, path: rootPath, isDir: true, size: 0, lastModified: Date.now\(\) },) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 509.40 Tm (  ];) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 500.80 Tm (  const queue: Array<{ id: number; dirPath: string }> = [{ id: 0, dirPath: rootPath }];) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 492.20 Tm (  let nextId = 1;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 483.60 Tm (  let filesScanned = 0;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 475.00 Tm (  let lastEmit = performance.now\(\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 466.40 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 457.80 Tm (  while \(queue.length > 0\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 449.20 Tm (    const current = queue.shift\(\)!;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 440.60 Tm (    let dir;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 432.00 Tm (    try {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 423.40 Tm (      dir = await fs.opendir\(current.dirPath, { bufferSize: 128 }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 414.80 Tm (    } catch {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 406.20 Tm (      continue; // Permission denied, locked, or vanished directory) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 397.60 Tm (    }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 389.00 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 380.40 Tm (    for await \(const dirent of dir\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 371.80 Tm (      if \(dirent.isSymbolicLink\(\)\) continue; // Prevent symlink loop deadlocks) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 363.20 Tm (      const fullPath = path.join\(current.dirPath, dirent.name\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 354.60 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 346.00 Tm (      if \(dirent.isDirectory\(\)\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 337.40 Tm (        const id = nextId++;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 328.80 Tm (        nodes.push\({) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 320.20 Tm (          id, parentId: current.id, name: dirent.name, path: fullPath,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 311.60 Tm (          isDir: true, size: 0, lastModified: Date.now\(\),) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 303.00 Tm (        }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 294.40 Tm (        queue.push\({ id, dirPath: fullPath }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 285.80 Tm (      } else if \(dirent.isFile\(\)\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 277.20 Tm (        try {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 268.60 Tm (          const stat = await fs.lstat\(fullPath\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 260.00 Tm (          nodes.push\({) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 251.40 Tm (            id: nextId++, parentId: current.id, name: dirent.name, path: fullPath,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 242.80 Tm (            isDir: false, size: stat.size, lastModified: stat.mtimeMs,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 234.20 Tm (          }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 225.60 Tm (          filesScanned++;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 217.00 Tm (        } catch {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 208.40 Tm (          continue;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 199.80 Tm (        }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 191.20 Tm (      }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 182.60 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 174.00 Tm (      if \(performance.now\(\) - lastEmit >= 60\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 165.40 Tm (        parentPort?.postMessage\({ type: 'progress', filesScanned, currentPath: fullPath }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 156.80 Tm (        lastEmit = performance.now\(\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 148.20 Tm (      }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 139.60 Tm (    }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 131.00 Tm (  }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 122.40 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 113.80 Tm (  parentPort?.postMessage\({ type: 'complete', nodes, filesScanned }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 105.20 Tm (}) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 96.60 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 88.00 Tm (scanVolume\(\);) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 769 Tm (DiskScope - Electron.js Desktop Migration & High-Speed Architecture Guide) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 763 m 568 763 l S
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 3 of 6) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 6541 >>
+stream
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 744.00 Tm (5. Secure Preload Bridge \(electron/preload.ts\)) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 738.50 m 568.00 738.50 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 726.50 Tm (Always run Electron renderers with contextIsolation: true, nodeIntegration: false, and sandbox: true. Expose only narrow) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 713.90 Tm (typed IPC channels via contextBridge so the UI can never invoke arbitrary shell commands or raw filesystem deletes.) Tj ET
+0.12 0.16 0.23 rg
+44.00 685.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 689.30 Tm (electron/preload.ts) Tj ET
+0.05 0.07 0.12 rg
+44.00 409.10 524.00 276.20 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 672.80 Tm (import { contextBridge, ipcRenderer } from 'electron';) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 663.40 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 654.00 Tm (export interface ScanProgressPayload {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 644.60 Tm (  filesScanned: number;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 635.20 Tm (  currentPath: string;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 625.80 Tm (}) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 616.40 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 607.00 Tm (export interface DiskScopeNativeAPI {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 597.60 Tm (  listDrives: \(\) => Promise<Array<{ mount: string; label: string; totalBytes: number; freeBytes: number }>>;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 588.20 Tm (  startScan: \(rootPath: string\) => Promise<{ filesScanned: number; nodes: unknown[] }>;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 578.80 Tm (  onScanProgress: \(cb: \(p: ScanProgressPayload\) => void\) => \(\) => void;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 569.40 Tm (  moveToTrash: \(paths: string[]\) => Promise<{ trashed: string[]; blocked: string[] }>;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 560.00 Tm (  revealInFolder: \(targetPath: string\) => Promise<void>;) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 550.60 Tm (}) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 541.20 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 531.80 Tm (const api: DiskScopeNativeAPI = {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 522.40 Tm (  listDrives: \(\) => ipcRenderer.invoke\('diskscope:list-drives'\),) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 513.00 Tm (  startScan: \(rootPath\) => ipcRenderer.invoke\('diskscope:start-scan', rootPath\),) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 503.60 Tm (  onScanProgress: \(cb\) => {) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 494.20 Tm (    const handler = \(_e: Electron.IpcRendererEvent, data: ScanProgressPayload\) => cb\(data\);) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 484.80 Tm (    ipcRenderer.on\('diskscope:scan-progress', handler\);) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 475.40 Tm (    return \(\) => ipcRenderer.removeListener\('diskscope:scan-progress', handler\);) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 466.00 Tm (  },) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 456.60 Tm (  moveToTrash: \(paths\) => ipcRenderer.invoke\('diskscope:move-to-trash', paths\),) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 447.20 Tm (  revealInFolder: \(targetPath\) => ipcRenderer.invoke\('diskscope:reveal', targetPath\),) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 437.80 Tm (};) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 428.40 Tm () Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 419.00 Tm (contextBridge.exposeInMainWorld\('diskscopeNative', api\);) Tj ET
+BT /F2 9.6 Tf 0.12 0.16 0.24 rg 1 0 0 1 44.00 394.10 Tm (5.1 Security Hardening Rules) Tj ET
+BT /F2 8.8 Tf 0.15 0.39 0.92 rg 1 0 0 1 46.00 382.10 Tm (-) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 382.10 Tm (Context Isolation: Keep contextIsolation: true and nodeIntegration: false on every BrowserWindow instance.) Tj ET
+BT /F2 8.8 Tf 0.15 0.39 0.92 rg 1 0 0 1 46.00 367.20 Tm (-) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 367.20 Tm (Main-Process Guardrails: Never trust paths coming from the renderer alone-re-run checkProtectedPath\(\) in main.ts) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 354.80 Tm (before trashing.) Tj ET
+BT /F2 8.8 Tf 0.15 0.39 0.92 rg 1 0 0 1 46.00 339.90 Tm (-) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 339.90 Tm (Default to OS Trash: Use shell.trashItem\(\) so users can recover files from Recycle Bin, macOS Trash, or Freedesktop) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 327.50 Tm (Trash.) Tj ET
+BT /F2 8.8 Tf 0.15 0.39 0.92 rg 1 0 0 1 46.00 312.60 Tm (-) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 312.60 Tm (Symlink Cycle Safety: Skip symbolic links during traversal \(or track realpath dev/inode pairs\) to avoid infinite recursion) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 300.20 Tm (loops.) Tj ET
+BT /F2 8.8 Tf 0.15 0.39 0.92 rg 1 0 0 1 46.00 285.30 Tm (-) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 285.30 Tm (Drive-Aware Concurrency: Run 4-8 worker threads for NVMe/SSD drives, but keep spinning HDDs sequential \(1 worker\) to) Tj ET
+BT /F1 8.8 Tf 0.22 0.27 0.35 rg 1 0 0 1 57.00 272.90 Tm (prevent head seek thrashing.) Tj ET
+1 0.98 0.92 rg
+0.8 w
+0.93 0.78 0.45 RG
+44.00 202.80 524.00 55.20 re B
+BT /F2 8.6 Tf 0.57 0.31 0.04 rg 1 0 0 1 55.00 245.00 Tm (Tip: Handling Large Duplicate Scans in Electron) Tj ET
+BT /F1 7.9 Tf 0.45 0.29 0.08 rg 1 0 0 1 55.00 233.50 Tm (Compute the 64 KiB head + 64 KiB tail partial SHA-256 fingerprint inside a dedicated worker thread using fs.open\(\)) Tj ET
+BT /F1 7.9 Tf 0.45 0.29 0.08 rg 1 0 0 1 55.00 222.10 Tm (and handle.read\(buffer, 0, 65536, offset\). This avoids loading entire 4K videos or VM disk images into memory and) Tj ET
+BT /F1 7.9 Tf 0.45 0.29 0.08 rg 1 0 0 1 55.00 210.70 Tm (eliminates 99%+ of redundant bytes read on both SSDs and HDDs.) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 769 Tm (DiskScope - Electron.js Desktop Migration & High-Speed Architecture Guide) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 763 m 568 763 l S
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 4 of 6) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 6901 >>
+stream
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 744.00 Tm (6. Electron Main Process \(electron/main.ts\)) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 738.50 m 568.00 738.50 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 726.50 Tm (Creates the desktop window, spawns the scanner worker off the UI thread, forwards throttled progress events, and) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 713.90 Tm (re-validates every deletion target against DiskScope's shared cross-platform protected system path guardrails.) Tj ET
+0.12 0.16 0.23 rg
+44.00 685.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 689.30 Tm (electron/main.ts) Tj ET
+0.05 0.07 0.12 rg
+44.00 153.10 524.00 532.20 re f
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 672.80 Tm (import { app, BrowserWindow, ipcMain, shell } from 'electron';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 664.00 Tm (import { Worker } from 'node:worker_threads';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 655.20 Tm (import path from 'node:path';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 646.40 Tm (import { checkProtectedPath } from '../src/engine/guardrails';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 637.60 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 628.80 Tm (let mainWindow: BrowserWindow | null = null;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 620.00 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 611.20 Tm (function createWindow\(\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 602.40 Tm (  mainWindow = new BrowserWindow\({) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 593.60 Tm (    width: 1440, height: 900, minWidth: 1024, minHeight: 680,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 584.80 Tm (    backgroundColor: '#0B1120',) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 576.00 Tm (    webPreferences: {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 567.20 Tm (      preload: path.join\(__dirname, 'preload.js'\),) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 558.40 Tm (      contextIsolation: true,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 549.60 Tm (      nodeIntegration: false,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 540.80 Tm (      sandbox: true,) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 532.00 Tm (    },) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 523.20 Tm (  }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 514.40 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 505.60 Tm (  if \(app.isPackaged\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 496.80 Tm (    mainWindow.loadFile\(path.join\(__dirname, '../dist/index.html'\)\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 488.00 Tm (  } else {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 479.20 Tm (    mainWindow.loadURL\('http://localhost:3000'\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 470.40 Tm (  }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 461.60 Tm (}) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 452.80 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 444.00 Tm (ipcMain.handle\('diskscope:start-scan', async \(_event, rootPath: string\) => {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 435.20 Tm (  return new Promise\(\(resolve, reject\) => {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 426.40 Tm (    const worker = new Worker\(path.join\(__dirname, 'scanner-worker.js'\), {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 417.60 Tm (      workerData: { rootPath },) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 408.80 Tm (    }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 400.00 Tm (    worker.on\('message', \(msg\) => {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 391.20 Tm (      if \(msg.type === 'progress'\) mainWindow?.webContents.send\('diskscope:scan-progress', msg\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 382.40 Tm (      if \(msg.type === 'complete'\) resolve\(msg\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 373.60 Tm (    }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 364.80 Tm (    worker.on\('error', reject\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 356.00 Tm (  }\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 347.20 Tm (}\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 338.40 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 329.60 Tm (ipcMain.handle\('diskscope:move-to-trash', async \(_event, targets: string[]\) => {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 320.80 Tm (  const os = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 312.00 Tm (  const trashed: string[] = [];) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 303.20 Tm (  const blocked: string[] = [];) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 294.40 Tm (  for \(const target of targets\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 285.60 Tm (    if \(checkProtectedPath\(target, os\).isProtected\) {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 276.80 Tm (      blocked.push\(target\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 268.00 Tm (      continue;) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 259.20 Tm (    }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 250.40 Tm (    await shell.trashItem\(target\); // Recycle Bin / macOS Trash / Freedesktop Trash) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 241.60 Tm (    trashed.push\(target\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 232.80 Tm (  }) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 224.00 Tm (  return { trashed, blocked };) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 215.20 Tm (}\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 206.40 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 197.60 Tm (ipcMain.handle\('diskscope:reveal', async \(_event, targetPath: string\) => {) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 188.80 Tm (  shell.showItemInFolder\(targetPath\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 180.00 Tm (}\);) Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 171.20 Tm () Tj ET
+BT /F3 6.75 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 162.40 Tm (app.whenReady\(\).then\(createWindow\);) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 769 Tm (DiskScope - Electron.js Desktop Migration & High-Speed Architecture Guide) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 763 m 568 763 l S
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 5 of 6) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 14 0 R >>
+endobj
+16 0 obj
+<< /Length 7632 >>
+stream
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 744.00 Tm (7. Cross-Platform Packaging \(electron-builder\)) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 738.50 m 568.00 738.50 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 726.50 Tm (Add electron-builder.yml at your project root and run npm run build followed by electron-builder to produce native installers) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 713.90 Tm (for Windows \(NSIS .exe\), macOS \(universal .dmg\), and Linux \(.AppImage / .deb\).) Tj ET
+0.12 0.16 0.23 rg
+44.00 685.30 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 689.30 Tm (electron-builder.yml) Tj ET
+0.05 0.07 0.12 rg
+44.00 503.20 524.00 182.10 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 672.80 Tm (appId: com.diskscope.desktop) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 663.90 Tm (productName: DiskScope) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 655.00 Tm (directories:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 646.10 Tm (  output: release) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 637.20 Tm (files:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 628.30 Tm (  - dist/**/*) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 619.40 Tm (  - dist-electron/**/*) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 610.50 Tm (win:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 601.60 Tm (  target: nsis) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 592.70 Tm (  icon: build/icon.ico) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 583.80 Tm (mac:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 574.90 Tm (  target:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 566.00 Tm (    - target: dmg) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 557.10 Tm (      arch: [arm64, x64]) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 548.20 Tm (  category: public.app-category.utilities) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 539.30 Tm (  hardenedRuntime: true) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 530.40 Tm (linux:) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 521.50 Tm (  target: [AppImage, deb]) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 512.60 Tm (  category: Utility) Tj ET
+0.12 0.16 0.23 rg
+44.00 480.20 524.00 15.00 re f
+BT /F2 7.6 Tf 0.89 0.92 0.96 rg 1 0 0 1 54.00 484.20 Tm (Build & Package Commands) Tj ET
+0.05 0.07 0.12 rg
+44.00 440.50 524.00 39.70 re f
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 467.70 Tm (npm run build                                  # Builds Vite React app to dist/) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 458.80 Tm (npx tsc -p tsconfig.electron.json              # Compiles electron/*.ts to dist-electron/) Tj ET
+BT /F3 6.9 Tf 0.88 0.92 0.96 rg 1 0 0 1 54.00 449.90 Tm (npx electron-builder --win --mac --linux       # Produces .exe, .dmg, .AppImage, .deb) Tj ET
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 423.50 Tm (8. Ultra-Speed Native Acceleration Roadmap) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 418.00 m 568.00 418.00 l S
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 406.00 Tm (Node.js worker_threads easily outperforms single-threaded scanners \(40k-120k files/sec on NVMe\). For WizTree-class) Tj ET
+BT /F1 8.9 Tf 0.22 0.27 0.35 rg 1 0 0 1 44.00 393.40 Tm (sub-second scanning across millions of files, drop a small Rust napi-rs native addon behind the exact same IPC contract:) Tj ET
+0.94 0.96 0.98 rg
+0.6 w
+0.82 0.86 0.9 RG
+44.00 363.80 524.00 17.00 re B
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 50.00 368.80 Tm (Operating System) Tj ET
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 162.00 368.80 Tm (Recommended Kernel API) Tj ET
+BT /F2 8 Tf 0.08 0.11 0.18 rg 1 0 0 1 350.00 368.80 Tm (Why It Is Faster) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 337.10 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 351.80 Tm (Windows \(NTFS\)) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 162.00 351.80 Tm (FSCTL_ENUM_USN_DATA / MFT Direct Read) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 162.00 341.70 Tm (\(requires elevation\)) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 351.80 Tm (Reads the Master File Table sequentially instead of) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 341.70 Tm (invoking per-file Win32 FindFirstFile / stat syscalls.) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 310.40 524.00 26.70 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 325.10 Tm (macOS \(APFS\)) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 162.00 325.10 Tm (getattrlistbulk\(\) syscall) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 325.10 Tm (Returns file names, sizes, types, and timestamps for an) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 315.00 Tm (entire directory batch in a single kernel round-trip.) Tj ET
+1 1 1 rg
+0.5 w
+0.88 0.9 0.93 RG
+44.00 273.60 524.00 36.80 re B
+BT /F2 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 50.00 298.40 Tm (Linux \(ext4 / btrfs\)) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 162.00 298.40 Tm (getdents64\(\) + parallel worker pool or io_uring) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 298.40 Tm (Eliminates redundant libc stat overhead; keep) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 288.30 Tm (concurrency at 1 on rotational HDDs to avoid head seek) Tj ET
+BT /F1 7.85 Tf 0.2 0.25 0.33 rg 1 0 0 1 350.00 278.20 Tm (storms.) Tj ET
+BT /F2 12.6 Tf 0.06 0.09 0.16 rg 1 0 0 1 44.00 258.60 Tm (9. Testing & Production Release Checklist) Tj ET
+1.1 w 0.15 0.39 0.92 RG 44.00 253.10 m 568.00 253.10 l S
+0.8 w
+0.39 0.45 0.55 RG
+46.00 239.60 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 241.10 Tm (Run npm test and verify all 14 unit and integration tests pass before compiling desktop binaries.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 225.20 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 226.70 Tm (Run npm run lint \(tsc --noEmit\) and confirm zero TypeScript errors.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 210.80 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 212.30 Tm (Verify Vite base: "./" is set so fonts, assets, and scripts load correctly via file:// protocol.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 196.40 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 197.90 Tm (Confirm contextIsolation: true, nodeIntegration: false, and sandbox: true in BrowserWindow.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 182.00 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 183.50 Tm (Verify checkProtectedPath\(\) rejects C:\\Windows, /System, /etc, .ssh, and .git/objects inside main.ts.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 167.60 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 169.10 Tm (Test duplicate partial hashing against large \(> 500 MB\) media files and near-miss header collisions.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 153.20 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 154.70 Tm (Verify shell.trashItem\(\) moves targets safely to OS Trash / Recycle Bin and never hard-deletes by default.) Tj ET
+0.8 w
+0.39 0.45 0.55 RG
+46.00 138.80 8.00 8.00 re S
+BT /F1 8.7 Tf 0.15 0.2 0.28 rg 1 0 0 1 61.00 140.30 Tm (Code-sign Windows \(.exe\) via Authenticode and notarize macOS \(.dmg\) via Apple notarytool for public release.) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 769 Tm (DiskScope - Electron.js Desktop Migration & High-Speed Architecture Guide) Tj ET
+0.5 w 0.85 0.88 0.92 RG 44 763 m 568 763 l S
+0.5 w 0.85 0.88 0.92 RG 44 30 m 568 30 l S
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 44 19 Tm (DiskScope Engineering Blueprint  |  Windows, macOS & Linux) Tj ET
+BT /F1 7.6 Tf 0.45 0.50 0.58 rg 1 0 0 1 523 19 Tm (Page 6 of 6) Tj ET
+endstream
+endobj
+17 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 16 0 R >>
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000149 00000 n 
+0000000219 00000 n 
+0000000294 00000 n 
+0000000362 00000 n 
+0000009435 00000 n 
+0000009581 00000 n 
+0000015746 00000 n 
+0000015892 00000 n 
+0000023676 00000 n 
+0000023824 00000 n 
+0000030418 00000 n 
+0000030566 00000 n 
+0000037520 00000 n 
+0000037668 00000 n 
+0000045353 00000 n 
+trailer
+<< /Size 18 /Root 1 0 R >>
+startxref
+45501
+%%EOF

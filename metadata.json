@@ -1,0 +1,6 @@
+{
+  "name": "DiskScope",
+  "description": "High-speed disk allocation analyzer, smart cleaner, and Electron.js desktop migration blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
