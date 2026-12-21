@@ -64,6 +64,114 @@
   background-color: rgba(82, 82, 91, 0.55);
 }
 
+@keyframes clean-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes clean-orbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes clean-particle-rise {
+  0% {
+    transform: translate3d(0, 6px, 0) scale(0.8);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(var(--p-dx, 0px), -34px, 0) scale(0.2);
+    opacity: 0;
+  }
+}
+
+@keyframes clean-check-draw {
+  0% {
+    stroke-dashoffset: 48;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes clean-pop-in {
+  0% {
+    transform: scale(0.88);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.03);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes clean-row-in {
+  0% {
+    transform: translate3d(0, -6px, 0);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes clean-pulse-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+.animate-clean-shimmer {
+  animation: clean-shimmer 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-clean-orbit {
+  animation: clean-orbit 2.8s linear infinite;
+}
+
+.animate-clean-particle {
+  animation: clean-particle-rise 1.9s ease-out infinite;
+}
+
+.animate-clean-check {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: clean-check-draw 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+}
+
+.animate-clean-pop {
+  animation: clean-pop-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-clean-row-in {
+  animation: clean-row-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-clean-pulse-ring {
+  animation: clean-pulse-ring 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -74,3 +182,4 @@
     scroll-behavior: auto !important;
   }
 }
+

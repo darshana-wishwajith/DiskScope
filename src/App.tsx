@@ -30,9 +30,13 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_META,
+  type CleanupEngine,
+  type CleanupItemLog,
+  type CleanupJobState,
   type DeleteMode,
   type DevicesResponse,
   type FileCategory,
+  type OperatingSystem,
   type ScanProgress,
   type ScanVolume,
   type StorageDeviceInfo,
@@ -49,10 +53,10 @@ import {
 } from './engine/arenaTree';
 import { resolveCleanupQueue, selectSmartCleanPreset } from './engine/cleanup';
 import {
-  executeServerCleanup,
   fetchStorageDevices,
   restoreServerTrash,
   scanLiveServerPath,
+  streamServerCleanup,
   subscribeTelemetry,
 } from './engine/liveScanner';
 import {
@@ -110,6 +114,14 @@ function shortDeviceKind(dev: StorageDeviceInfo): string {
   }
 }
 
+function normalizePathKey(rawPath: string, hostOs: OperatingSystem): string {
+  let norm = rawPath.replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (norm.length > 1 && norm.endsWith('/') && !/^[a-zA-Z]:\/$/.test(norm)) {
+    norm = norm.slice(0, -1);
+  }
+  return hostOs === 'windows' ? norm.toLowerCase() : norm;
+}
+
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDark);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -140,9 +152,10 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<FileCategory | 'all'>('all');
 
-  // Cleanup Queue & Trash Undo Log
+  // Cleanup Queue, Active Job & Trash Undo Log
   const [queuedIds, setQueuedIds] = useState<Set<number>>(() => new Set());
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [cleanupJob, setCleanupJob] = useState<CleanupJobState | null>(null);
   const [trashHistory, setTrashHistory] = useState<TrashEntry[]>([]);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
@@ -672,27 +685,117 @@ export default function App() {
     if (!volume || cleanupResolution.effectiveIds.length === 0) return;
 
     const targetIds = cleanupResolution.effectiveIds;
-    const targetPaths = targetIds
-      .map((id) => volume.nodes.get(id)?.path)
-      .filter((p): p is string => Boolean(p));
+    const targetNodes = targetIds
+      .map((id) => volume.nodes.get(id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+    if (targetNodes.length === 0) return;
+
+    const totalBytes = targetNodes.reduce((sum, n) => sum + n.size, 0);
+    const startTime = performance.now();
+    const initialEngine: CleanupEngine =
+      volume.scanSource !== 'server-live'
+        ? 'view-only'
+        : mode === 'permanent'
+          ? 'permanent'
+          : 'session-trash';
+
+    setDrawerOpen(true);
+    setHoveredNodeId(null);
+    setCleanupJob({
+      phase: 'cleaning',
+      mode,
+      engine: initialEngine,
+      totalTargets: targetNodes.length,
+      totalBytes,
+      processedTargets: 0,
+      freedBytes: 0,
+      removedCount: 0,
+      blockedCount: 0,
+      errorCount: 0,
+      currentPath: targetNodes[0]?.path ?? '',
+      currentName: targetNodes[0]?.name ?? '',
+      recentItems: [],
+      entryId: null,
+      elapsedMs: 0,
+    });
 
     if (volume.scanSource === 'server-live') {
+      const items = targetNodes.map((n) => ({
+        path: n.path,
+        bytes: n.size,
+        name: n.name,
+      }));
+      const startedAtMs = Date.now();
+      let liveEngine: CleanupEngine = initialEngine;
+      const streamedLogs: CleanupItemLog[] = [];
+
       try {
-        const res = await executeServerCleanup(targetPaths, mode);
-        const removedSet = new Set(res.removed);
-        const deletedNodeIds = targetIds.filter((id) => {
-          const p = volume.nodes.get(id)?.path;
-          return p && removedSet.has(p);
+        const res = await streamServerCleanup(items, mode, {
+          onStart: (ev) => {
+            liveEngine = ev.engine;
+            setCleanupJob((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    engine: ev.engine,
+                    totalTargets: ev.totalTargets,
+                    totalBytes: ev.totalBytes || totalBytes,
+                  }
+                : prev,
+            );
+          },
+          onItem: (ev) => {
+            const logEntry: CleanupItemLog = {
+              path: ev.path,
+              name: ev.name,
+              bytes: ev.bytes,
+              status: ev.status,
+              detail: ev.detail,
+              at: Date.now(),
+            };
+            streamedLogs.unshift(logEntry);
+            if (streamedLogs.length > 80) streamedLogs.length = 80;
+            setCleanupJob((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    processedTargets: ev.processedTargets,
+                    totalTargets: ev.totalTargets,
+                    freedBytes: ev.freedBytes,
+                    removedCount: ev.removedCount,
+                    blockedCount: ev.blockedCount,
+                    errorCount: ev.errorCount,
+                    currentPath: ev.path,
+                    currentName: ev.name,
+                    recentItems: [...streamedLogs],
+                  }
+                : prev,
+            );
+          },
         });
+
+        const finalEngine: CleanupEngine = res.engine ?? liveEngine;
+        const removedKeys = new Set<string>();
+        for (const p of res.removed ?? []) removedKeys.add(normalizePathKey(p, volume.os));
+        for (const p of res.requestedRemoved ?? []) removedKeys.add(normalizePathKey(p, volume.os));
+
+        const deletedNodeIds = targetNodes
+          .filter((n) => removedKeys.has(normalizePathKey(n.path, volume.os)))
+          .map((n) => n.id);
+        const deletedIdSet = new Set(deletedNodeIds);
+
+        let effectiveFreedBytes = res.freedBytes ?? 0;
 
         if (deletedNodeIds.length > 0) {
           const outcome = applyDeletionToVolume(volume, deletedNodeIds);
-          const entryId = res.entryId ?? `local-${Date.now()}`;
+          effectiveFreedBytes = Math.max(outcome.freedBytes, res.freedBytes ?? 0);
+          const entryId = res.entryId ?? `clean-${Date.now()}`;
           const entry: TrashEntry = {
             id: entryId,
             removedAt: Date.now(),
             mode,
-            freedBytes: outcome.freedBytes,
+            engine: finalEngine,
+            freedBytes: effectiveFreedBytes,
             fileCount: outcome.removedFileCount,
             rootNodes: outcome.rootNodes,
             removedSnapshot: outcome.removedSnapshot,
@@ -703,26 +806,130 @@ export default function App() {
             setFolderId(outcome.nextVolume.rootId);
           }
           setTrashHistory((prev) => [entry, ...prev].slice(0, 12));
-          showToast(
-            `${mode === 'trash' ? 'Moved to Trash' : 'Deleted'} ${formatBytes(outcome.freedBytes)} (${res.removed.length} target${res.removed.length === 1 ? '' : 's'})`,
-            mode === 'trash' && res.entryId ? res.entryId : undefined,
-          );
-        } else if (res.blocked.length > 0) {
-          showToast(`Blocked: ${res.blocked[0].reason}`);
-        } else if (res.errors.length > 0) {
-          showToast(`Cleanup failed: ${res.errors[0].message}`);
+          setQueuedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of deletedIdSet) next.delete(id);
+            // Also drop shadowed descendants whose ancestor was deleted
+            for (const id of prev) {
+              if (!outcome.nextVolume.nodes.has(id)) next.delete(id);
+            }
+            return next;
+          });
         }
+
+        // If server returned via fallback /api/cleanup (without streaming events), populate logs now
+        if (streamedLogs.length === 0) {
+          const now = Date.now();
+          for (const n of targetNodes) {
+            if (deletedIdSet.has(n.id)) {
+              streamedLogs.push({ path: n.path, name: n.name, bytes: n.size, status: 'removed', at: now });
+            }
+          }
+          for (const b of res.blocked) {
+            streamedLogs.push({
+              path: b.path,
+              name: b.path.split(/[\\/]/).pop() || b.path,
+              bytes: 0,
+              status: 'blocked',
+              detail: b.reason,
+              at: now,
+            });
+          }
+          for (const e of res.errors) {
+            streamedLogs.push({
+              path: e.path,
+              name: e.path.split(/[\\/]/).pop() || e.path,
+              bytes: 0,
+              status: 'error',
+              detail: e.message,
+              at: now,
+            });
+          }
+        }
+
+        setCleanupJob({
+          phase: 'complete',
+          mode,
+          engine: finalEngine,
+          totalTargets: targetNodes.length,
+          totalBytes,
+          processedTargets: res.removed.length + res.blocked.length + res.errors.length,
+          freedBytes: effectiveFreedBytes,
+          removedCount: deletedNodeIds.length,
+          blockedCount: res.blocked.length,
+          errorCount: res.errors.length,
+          currentPath: '',
+          currentName: '',
+          recentItems: [...streamedLogs],
+          entryId: finalEngine === 'session-trash' ? res.entryId : null,
+          elapsedMs: res.elapsedMs ?? Math.max(1, Date.now() - startedAtMs),
+        });
       } catch (err) {
-        showToast((err as Error).message || 'Failed to execute cleanup.');
-      } finally {
-        setQueuedIds(new Set());
-        setHoveredNodeId(null);
-        setDrawerOpen(false);
+        const message = (err as Error).message || 'Failed to execute cleanup.';
+        setCleanupJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'complete',
+                errorCount: Math.max(1, prev.errorCount + 1),
+                elapsedMs: Math.max(1, Math.round(performance.now() - startTime)),
+                recentItems: [
+                  {
+                    path: volume.mountPath,
+                    name: 'Cleanup interrupted',
+                    bytes: 0,
+                    status: 'error',
+                    detail: message,
+                    at: Date.now(),
+                  },
+                  ...prev.recentItems,
+                ],
+              }
+            : null,
+        );
       }
       return;
     }
 
-    // Browser-sandboxed local folder: remove from active analysis view safely
+    // Browser-sandboxed local folder: step smoothly so removal feedback is clear and honest
+    const stepCount = Math.min(targetNodes.length, 24);
+    const stepDelay = Math.max(24, Math.round(480 / Math.max(1, stepCount)));
+    let freedSoFar = 0;
+    const logs: CleanupItemLog[] = [];
+
+    for (let i = 0; i < targetNodes.length; i++) {
+      const node = targetNodes[i];
+      freedSoFar += node.size;
+      logs.unshift({
+        path: node.path,
+        name: node.name,
+        bytes: node.size,
+        status: 'removed',
+        at: Date.now(),
+      });
+      if (logs.length > 80) logs.length = 80;
+      setCleanupJob({
+        phase: 'cleaning',
+        mode,
+        engine: 'view-only',
+        totalTargets: targetNodes.length,
+        totalBytes,
+        processedTargets: i + 1,
+        freedBytes: freedSoFar,
+        removedCount: i + 1,
+        blockedCount: 0,
+        errorCount: 0,
+        currentPath: node.path,
+        currentName: node.name,
+        recentItems: [...logs],
+        entryId: null,
+        elapsedMs: Math.round(performance.now() - startTime),
+      });
+      if (i < stepCount) {
+        await new Promise((r) => setTimeout(r, stepDelay));
+      }
+    }
+
     const outcome = applyDeletionToVolume(volume, targetIds);
     const entryId = `view-${Date.now()}`;
     setVolume(outcome.nextVolume);
@@ -735,6 +942,7 @@ export default function App() {
           id: entryId,
           removedAt: Date.now(),
           mode: 'trash' as DeleteMode,
+          engine: 'view-only' as CleanupEngine,
           freedBytes: outcome.freedBytes,
           fileCount: outcome.removedFileCount,
           rootNodes: outcome.rootNodes,
@@ -745,12 +953,23 @@ export default function App() {
       ].slice(0, 12),
     );
     setQueuedIds(new Set());
-    setHoveredNodeId(null);
-    setDrawerOpen(false);
-    showToast(
-      `Removed ${formatBytes(outcome.freedBytes)} from view (export script to delete locally)`,
+    setCleanupJob({
+      phase: 'complete',
+      mode,
+      engine: 'view-only',
+      totalTargets: targetNodes.length,
+      totalBytes,
+      processedTargets: targetNodes.length,
+      freedBytes: outcome.freedBytes,
+      removedCount: targetNodes.length,
+      blockedCount: 0,
+      errorCount: 0,
+      currentPath: '',
+      currentName: '',
+      recentItems: [...logs],
       entryId,
-    );
+      elapsedMs: Math.max(1, Math.round(performance.now() - startTime)),
+    });
   };
 
   const handleRestoreEntry = async (entryId: string) => {
@@ -758,7 +977,12 @@ export default function App() {
     const entry = trashHistory.find((e) => e.id === entryId);
     if (!entry) return;
 
-    if (volume.scanSource === 'server-live') {
+    if (entry.engine === 'recycle-bin') {
+      showToast('Restore items moved to Windows Recycle Bin directly from the Recycle Bin.');
+      return;
+    }
+
+    if (volume.scanSource === 'server-live' && (!entry.engine || entry.engine === 'session-trash')) {
       try {
         await restoreServerTrash(entryId);
       } catch (err) {
@@ -1811,7 +2035,15 @@ export default function App() {
           volume={volume}
           resolution={cleanupResolution}
           trashHistory={trashHistory}
-          onClose={() => setDrawerOpen(false)}
+          cleanupJob={cleanupJob}
+          onClose={() => {
+            setDrawerOpen(false);
+            if (cleanupJob?.phase === 'complete') setCleanupJob(null);
+          }}
+          onDismissCleanupJob={() => setCleanupJob(null)}
+          onRescan={() => {
+            if (volume.scanSource === 'server-live') void startLiveScan(volume.mountPath);
+          }}
           onRemoveFromQueue={(id) =>
             setQueuedIds((prev) => {
               const next = new Set(prev);

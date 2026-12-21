@@ -1,6 +1,7 @@
 import { buildArenaNodes, type ArenaNodeInput } from './arenaTree';
 import type {
   BenchmarkResult,
+  CleanupEngine,
   DeleteMode,
   DevicesResponse,
   DriveType,
@@ -539,21 +540,159 @@ export async function findServerDuplicates(
   return parseJsonResponse<DuplicatePipelineResult>(res, '/api/duplicates');
 }
 
+export interface ServerCleanupItemInput {
+  path: string;
+  bytes: number;
+  name?: string;
+}
+
+export interface ServerCleanupStartEvent {
+  engine: CleanupEngine;
+  totalTargets: number;
+  totalBytes: number;
+}
+
+export interface ServerCleanupItemEvent {
+  path: string;
+  requestedPath: string;
+  name: string;
+  bytes: number;
+  status: 'removed' | 'blocked' | 'error';
+  detail?: string;
+  processedTargets: number;
+  totalTargets: number;
+  freedBytes: number;
+  removedCount: number;
+  blockedCount: number;
+  errorCount: number;
+}
+
+export interface ServerCleanupResult {
+  entryId: string | null;
+  engine?: CleanupEngine;
+  removed: string[];
+  requestedRemoved?: string[];
+  blocked: Array<{ path: string; reason: string }>;
+  errors: Array<{ path: string; message: string }>;
+  freedBytes?: number;
+  elapsedMs?: number;
+}
+
 export async function executeServerCleanup(
   targets: string[],
   mode: DeleteMode,
-): Promise<{
-  entryId: string | null;
-  removed: string[];
-  blocked: Array<{ path: string; reason: string }>;
-  errors: Array<{ path: string; message: string }>;
-}> {
+  sizes?: Record<string, number>,
+): Promise<ServerCleanupResult> {
   const res = await fetch(apiUrl('/api/cleanup'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ targets, mode }),
+    body: JSON.stringify({ targets, mode, sizes }),
   });
-  return parseJsonResponse(res, '/api/cleanup');
+  return parseJsonResponse<ServerCleanupResult>(res, '/api/cleanup');
+}
+
+export async function streamServerCleanup(
+  items: ServerCleanupItemInput[],
+  mode: DeleteMode,
+  handlers: {
+    onStart?: (event: ServerCleanupStartEvent) => void;
+    onItem?: (event: ServerCleanupItemEvent) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<ServerCleanupResult> {
+  const res = await fetch(apiUrl('/api/cleanup/stream'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ items, mode }),
+    signal: handlers.signal,
+  });
+
+  // Fallback gracefully if talking to an older server without /api/cleanup/stream
+  if (res.status === 404 || !res.body) {
+    const sizes: Record<string, number> = {};
+    for (const item of items) sizes[item.path] = item.bytes;
+    return executeServerCleanup(
+      items.map((i) => i.path),
+      mode,
+      sizes,
+    );
+  }
+
+  if (!res.ok) {
+    let message = `Cleanup failed with HTTP ${res.status}`;
+    try {
+      const text = await res.text();
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // Keep default message
+    }
+    throw new Error(message);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult: ServerCleanupResult | null = null;
+  let streamError: string | null = null;
+
+  const dispatchBlock = (block: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (rawLine.startsWith('event:')) {
+        eventName = rawLine.slice(6).trim();
+      } else if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawJson = dataLines.join('\n');
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawJson);
+    } catch {
+      return;
+    }
+
+    if (eventName === 'start') {
+      handlers.onStart?.(payload as ServerCleanupStartEvent);
+    } else if (eventName === 'item') {
+      handlers.onItem?.(payload as ServerCleanupItemEvent);
+    } else if (eventName === 'complete') {
+      finalResult = payload as ServerCleanupResult;
+    } else if (eventName === 'error') {
+      const errObj = payload as { message?: string };
+      streamError = errObj?.message || 'Cleanup stream error';
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIndex = buffer.search(/\r?\n\r?\n/);
+      while (sepIndex !== -1) {
+        const block = buffer.slice(0, sepIndex);
+        const match = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+        buffer = buffer.slice(sepIndex + (match ? match[0].length : 2));
+        if (block.trim()) dispatchBlock(block);
+        sepIndex = buffer.search(/\r?\n\r?\n/);
+      }
+    }
+    if (buffer.trim()) dispatchBlock(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (streamError) {
+    throw new Error(streamError);
+  }
+  if (!finalResult) {
+    throw new Error('Cleanup stream ended unexpectedly before completing.');
+  }
+  return finalResult;
 }
 
 export async function restoreServerTrash(entryId: string): Promise<{

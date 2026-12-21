@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { checkProtectedPath } from './src/engine/guardrails.ts';
 import type {
   BenchmarkResult,
+  CleanupEngine,
   DevicesResponse,
   DriveType,
   HealthStatus,
@@ -1434,17 +1435,345 @@ async function computeFileSha256(filePath: string, size: number, partialOnly: bo
   });
 }
 
+async function clearReadOnlyRecursive(target: string, isDir: boolean, maxDepth = 6): Promise<void> {
+  try {
+    await fsp.chmod(target, isDir ? 0o777 : 0o666);
+  } catch {
+    // Best effort only
+  }
+  if (!isDir || maxDepth <= 0) return;
+  try {
+    const entries = await fsp.readdir(target, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(target, entry.name);
+      await clearReadOnlyRecursive(full, entry.isDirectory(), maxDepth - 1);
+    }
+  } catch {
+    // Best effort only
+  }
+}
+
+function formatCleanupError(err: unknown): string {
+  const e = err as NodeJS.ErrnoException;
+  const code = e?.code || '';
+  if (code === 'EBUSY' || code === 'ETXTBSY') {
+    return 'File or folder is currently in use by another app.';
+  }
+  if (code === 'EPERM' || code === 'EACCES') {
+    return 'Permission denied. Close apps using this item or run DiskScope as Administrator.';
+  }
+  if (code === 'ENOENT') {
+    return 'Item no longer exists on disk.';
+  }
+  if (code === 'ENOSPC') {
+    return 'Not enough free space to stage this item in Trash.';
+  }
+  if (code === 'EROFS') {
+    return 'Drive is mounted read-only.';
+  }
+  if (code === 'EXDEV') {
+    return 'Cross-drive move failed. Try Permanent Delete or run the desktop app.';
+  }
+  return e?.message || 'Unknown filesystem error.';
+}
+
+function isSameDriveRoot(a: string, b: string): boolean {
+  const ra = path.parse(path.resolve(a)).root.toLowerCase();
+  const rb = path.parse(path.resolve(b)).root.toLowerCase();
+  return ra === rb;
+}
+
+async function moveToWindowsRecycleBin(target: string, isDir: boolean): Promise<void> {
+  const escaped = target.replace(/'/g, "''");
+  const script = isDir
+    ? `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')`
+    : `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('${escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')`;
+  await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    timeout: 60000,
+    windowsHide: true,
+  });
+}
+
+async function removePermanentSafe(target: string, isDir: boolean): Promise<void> {
+  try {
+    await fsp.rm(target, { recursive: isDir, force: true, maxRetries: 2, retryDelay: 80 });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EPERM' || code === 'EACCES') {
+      await clearReadOnlyRecursive(target, isDir);
+      await fsp.rm(target, { recursive: isDir, force: true, maxRetries: 2, retryDelay: 80 });
+      return;
+    }
+    throw err;
+  }
+}
+
 async function moveCrossDeviceSafe(src: string, dest: string, isDir: boolean): Promise<void> {
   try {
     await fsp.rename(src, dest);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV') {
       await fsp.cp(src, dest, { recursive: isDir, preserveTimestamps: true });
-      await fsp.rm(src, { recursive: isDir, force: true });
-    } else {
-      throw err;
+      await removePermanentSafe(src, isDir);
+      return;
+    }
+    if (code === 'EPERM' || code === 'EACCES') {
+      await clearReadOnlyRecursive(src, isDir);
+      try {
+        await fsp.rename(src, dest);
+        return;
+      } catch (retryErr) {
+        if ((retryErr as NodeJS.ErrnoException)?.code === 'EXDEV') {
+          await fsp.cp(src, dest, { recursive: isDir, preserveTimestamps: true });
+          await removePermanentSafe(src, isDir);
+          return;
+        }
+        throw retryErr;
+      }
+    }
+    throw err;
+  }
+}
+
+interface CleanupItemInput {
+  path: string;
+  bytes?: number;
+  name?: string;
+}
+
+interface CleanupItemEvent {
+  path: string;
+  requestedPath: string;
+  name: string;
+  bytes: number;
+  status: 'removed' | 'blocked' | 'error';
+  detail?: string;
+  processedTargets: number;
+  totalTargets: number;
+  freedBytes: number;
+  removedCount: number;
+  blockedCount: number;
+  errorCount: number;
+}
+
+interface CleanupResultPayload {
+  entryId: string | null;
+  engine: CleanupEngine;
+  removed: string[];
+  requestedRemoved: string[];
+  blocked: Array<{ path: string; reason: string }>;
+  errors: Array<{ path: string; message: string }>;
+  freedBytes: number;
+  elapsedMs: number;
+}
+
+async function runCleanupOperation(params: {
+  rawItems: CleanupItemInput[];
+  mode: 'trash' | 'permanent';
+  onTrashItem?: (targetPath: string) => Promise<void>;
+  shouldAbort?: () => boolean;
+  onStart?: (info: { engine: CleanupEngine; totalTargets: number; totalBytes: number }) => void;
+  onItem?: (event: CleanupItemEvent) => void;
+}): Promise<CleanupResultPayload> {
+  const startedAt = performance.now();
+  const hostOs = getHostOS();
+  const cwd = path.resolve(process.cwd());
+  const { mode, onTrashItem, shouldAbort, onStart, onItem } = params;
+
+  const items = params.rawItems.filter((it) => typeof it?.path === 'string' && it.path.trim().length > 0);
+  const totalTargets = items.length;
+  const totalBytes = items.reduce((sum, it) => sum + (Number.isFinite(it.bytes) ? Math.max(0, Number(it.bytes)) : 0), 0);
+
+  const usesNativeRecycleBin = mode === 'trash' && typeof onTrashItem === 'function';
+  const engine: CleanupEngine =
+    mode === 'permanent'
+      ? 'permanent'
+      : usesNativeRecycleBin
+        ? 'recycle-bin'
+        : 'session-trash';
+
+  onStart?.({ engine, totalTargets, totalBytes });
+
+  const removed: string[] = [];
+  const requestedRemoved: string[] = [];
+  const blocked: Array<{ path: string; reason: string }> = [];
+  const errors: Array<{ path: string; message: string }> = [];
+  const trashItems: TrashRecord['items'] = [];
+  const entryId = `trash-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const createdTrashDirs = new Set<string>();
+  let usedRecycleBinFallback = false;
+
+  let processedTargets = 0;
+  let freedBytes = 0;
+  let removedCount = 0;
+  let blockedCount = 0;
+  let errorCount = 0;
+
+  const ensureTrashDir = async (dir: string) => {
+    if (createdTrashDirs.has(dir)) return;
+    await fsp.mkdir(dir, { recursive: true });
+    createdTrashDirs.add(dir);
+  };
+
+  for (const item of items) {
+    if (shouldAbort?.()) break;
+    const requestedPath = item.path;
+    const target = path.resolve(requestedPath);
+    const displayName = item.name || path.basename(target) || target;
+    const estimatedBytes = Number.isFinite(item.bytes) ? Math.max(0, Number(item.bytes)) : 0;
+
+    const guard = checkProtectedPath(target, hostOs);
+    if (guard.isProtected) {
+      const reason = guard.reason ?? 'Protected system path';
+      blocked.push({ path: target, reason });
+      processedTargets += 1;
+      blockedCount += 1;
+      onItem?.({
+        path: target,
+        requestedPath,
+        name: displayName,
+        bytes: estimatedBytes,
+        status: 'blocked',
+        detail: reason,
+        processedTargets,
+        totalTargets,
+        freedBytes,
+        removedCount,
+        blockedCount,
+        errorCount,
+      });
+      continue;
+    }
+
+    if (target === cwd) {
+      const reason = 'Cannot delete the active application directory.';
+      blocked.push({ path: target, reason });
+      processedTargets += 1;
+      blockedCount += 1;
+      onItem?.({
+        path: target,
+        requestedPath,
+        name: displayName,
+        bytes: estimatedBytes,
+        status: 'blocked',
+        detail: reason,
+        processedTargets,
+        totalTargets,
+        freedBytes,
+        removedCount,
+        blockedCount,
+        errorCount,
+      });
+      continue;
+    }
+
+    try {
+      const st = await fsp.lstat(target);
+      const isDir = st.isDirectory();
+      const recordedSize = isDir ? estimatedBytes : Math.max(st.size, estimatedBytes);
+
+      if (mode === 'trash') {
+        if (usesNativeRecycleBin && onTrashItem) {
+          try {
+            await onTrashItem(target);
+          } catch (trashErr) {
+            const code = (trashErr as NodeJS.ErrnoException)?.code;
+            if (code === 'EPERM' || code === 'EACCES') {
+              await clearReadOnlyRecursive(target, isDir);
+              await onTrashItem(target);
+            } else {
+              throw trashErr;
+            }
+          }
+        } else if (hostOs === 'windows' && !isSameDriveRoot(target, TRASH_ROOT)) {
+          // Avoid copying gigabytes across drives into a nearly-full C:\Temp folder.
+          try {
+            await moveToWindowsRecycleBin(target, isDir);
+            usedRecycleBinFallback = true;
+          } catch {
+            const driveRoot = path.parse(target).root;
+            const sameDriveDir = path.join(driveRoot, '.diskscope-trash', entryId);
+            await ensureTrashDir(sameDriveDir);
+            const dest = path.join(sameDriveDir, `${crypto.randomBytes(4).toString('hex')}-${path.basename(target)}`);
+            await moveCrossDeviceSafe(target, dest, isDir);
+            trashItems.push({ originalPath: target, trashPath: dest, isDir, size: recordedSize });
+          }
+        } else {
+          const entryDir = path.join(TRASH_ROOT, entryId);
+          await ensureTrashDir(entryDir);
+          const dest = path.join(entryDir, `${crypto.randomBytes(4).toString('hex')}-${path.basename(target)}`);
+          await moveCrossDeviceSafe(target, dest, isDir);
+          trashItems.push({ originalPath: target, trashPath: dest, isDir, size: recordedSize });
+        }
+      } else {
+        await removePermanentSafe(target, isDir);
+      }
+
+      ioTracker.writeOps += 1;
+      removed.push(target);
+      requestedRemoved.push(requestedPath);
+      processedTargets += 1;
+      removedCount += 1;
+      freedBytes += recordedSize;
+
+      onItem?.({
+        path: target,
+        requestedPath,
+        name: displayName,
+        bytes: recordedSize,
+        status: 'removed',
+        processedTargets,
+        totalTargets,
+        freedBytes,
+        removedCount,
+        blockedCount,
+        errorCount,
+      });
+    } catch (err) {
+      const message = formatCleanupError(err);
+      errors.push({ path: target, message });
+      processedTargets += 1;
+      errorCount += 1;
+      onItem?.({
+        path: target,
+        requestedPath,
+        name: displayName,
+        bytes: estimatedBytes,
+        status: 'error',
+        detail: message,
+        processedTargets,
+        totalTargets,
+        freedBytes,
+        removedCount,
+        blockedCount,
+        errorCount,
+      });
     }
   }
+
+  const finalEngine: CleanupEngine =
+    mode === 'permanent'
+      ? 'permanent'
+      : usesNativeRecycleBin || (usedRecycleBinFallback && trashItems.length === 0)
+        ? 'recycle-bin'
+        : 'session-trash';
+
+  if (mode === 'trash' && trashItems.length > 0) {
+    serverTrashRecords.set(entryId, { entryId, items: trashItems });
+  }
+
+  return {
+    entryId: mode === 'trash' && trashItems.length > 0 ? entryId : null,
+    engine: finalEngine,
+    removed,
+    requestedRemoved,
+    blocked,
+    errors,
+    freedBytes,
+    elapsedMs: Math.max(1, Math.round(performance.now() - startedAt)),
+  };
 }
 
 export interface StartServerOptions {
@@ -1452,14 +1781,16 @@ export interface StartServerOptions {
   host?: string;
   staticDir?: string;
   production?: boolean;
+  onTrashItem?: (targetPath: string) => Promise<void>;
 }
 
 export async function startDiskScopeServer(options: StartServerOptions = {}) {
   const port = options.port ?? PORT;
   const host = options.host ?? HOST;
   const isProd = options.production ?? process.env.NODE_ENV === 'production';
+  const onTrashItem = options.onTrashItem;
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.use('/api', (_req: Request, res: Response, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -2243,62 +2574,102 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
     }
   });
 
-  // 6. Safe real cleanup with server-side guardrails & EXDEV-safe session Trash
+  // 6. Safe real cleanup with server-side guardrails, native Trash hook, and zero cross-drive copies
   app.post('/api/cleanup', async (req: Request, res: Response) => {
-    const targets = (req.body?.targets ?? []) as string[];
+    const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
+    const sizes = (req.body?.sizes && typeof req.body.sizes === 'object' ? req.body.sizes : {}) as Record<string, number>;
     const mode = req.body?.mode === 'permanent' ? 'permanent' : 'trash';
-    const hostOs = getHostOS();
-    const cwd = path.resolve(process.cwd());
 
-    const removed: string[] = [];
-    const blocked: Array<{ path: string; reason: string }> = [];
-    const errors: Array<{ path: string; message: string }> = [];
-    const trashItems: TrashRecord['items'] = [];
-    const entryId = `trash-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-
-    if (mode === 'trash') {
-      await fsp.mkdir(path.join(TRASH_ROOT, entryId), { recursive: true });
-    }
-
-    for (const raw of targets) {
-      if (typeof raw !== 'string') continue;
-      const target = path.resolve(raw);
-      const guard = checkProtectedPath(target, hostOs);
-      if (guard.isProtected) {
-        blocked.push({ path: target, reason: guard.reason ?? 'Protected system path' });
-        continue;
-      }
-      if (target === cwd) {
-        blocked.push({ path: target, reason: 'Cannot delete the active application directory.' });
-        continue;
-      }
-
-      try {
-        const st = await fsp.lstat(target);
-        if (mode === 'trash') {
-          const dest = path.join(TRASH_ROOT, entryId, `${crypto.randomBytes(4).toString('hex')}-${path.basename(target)}`);
-          await moveCrossDeviceSafe(target, dest, st.isDirectory());
-          trashItems.push({ originalPath: target, trashPath: dest, isDir: st.isDirectory(), size: st.size });
-        } else {
-          await fsp.rm(target, { recursive: true, force: true });
+    const rawItems: CleanupItemInput[] = rawTargets
+      .map((entry: unknown) => {
+        if (typeof entry === 'string') {
+          return { path: entry, bytes: sizes[entry] ?? 0 };
         }
-        ioTracker.writeOps += 1;
-        removed.push(target);
-      } catch (err) {
-        errors.push({ path: target, message: (err as Error).message });
+        if (entry && typeof entry === 'object' && 'path' in entry) {
+          const obj = entry as { path?: unknown; bytes?: unknown; name?: unknown };
+          if (typeof obj.path !== 'string') return null;
+          return {
+            path: obj.path,
+            bytes: typeof obj.bytes === 'number' ? obj.bytes : sizes[obj.path] ?? 0,
+            name: typeof obj.name === 'string' ? obj.name : undefined,
+          };
+        }
+        return null;
+      })
+      .filter((x: CleanupItemInput | null): x is CleanupItemInput => Boolean(x));
+
+    try {
+      const result = await runCleanupOperation({
+        rawItems,
+        mode,
+        onTrashItem,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: formatCleanupError(err) });
+    }
+  });
+
+  // 6b. Real-time streaming cleanup (SSE over POST) for live per-item progress & animations
+  app.post('/api/cleanup/stream', async (req: Request, res: Response) => {
+    const rawItemsInput = Array.isArray(req.body?.items)
+      ? req.body.items
+      : Array.isArray(req.body?.targets)
+        ? req.body.targets
+        : [];
+    const mode = req.body?.mode === 'permanent' ? 'permanent' : 'trash';
+
+    const rawItems: CleanupItemInput[] = rawItemsInput
+      .map((entry: unknown) => {
+        if (typeof entry === 'string') return { path: entry, bytes: 0 };
+        if (entry && typeof entry === 'object' && 'path' in entry) {
+          const obj = entry as { path?: unknown; bytes?: unknown; name?: unknown };
+          if (typeof obj.path !== 'string') return null;
+          return {
+            path: obj.path,
+            bytes: typeof obj.bytes === 'number' ? obj.bytes : 0,
+            name: typeof obj.name === 'string' ? obj.name : undefined,
+          };
+        }
+        return null;
+      })
+      .filter((x: CleanupItemInput | null): x is CleanupItemInput => Boolean(x));
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        closed = true;
+      }
+    });
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const result = await runCleanupOperation({
+        rawItems,
+        mode,
+        onTrashItem,
+        shouldAbort: () => closed,
+        onStart: (info) => sendEvent('start', info),
+        onItem: (ev) => sendEvent('item', ev),
+      });
+      sendEvent('complete', result);
+    } catch (err) {
+      sendEvent('error', { message: formatCleanupError(err) });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
       }
     }
-
-    if (mode === 'trash' && trashItems.length > 0) {
-      serverTrashRecords.set(entryId, { entryId, items: trashItems });
-    }
-
-    res.json({
-      entryId: mode === 'trash' && trashItems.length > 0 ? entryId : null,
-      removed,
-      blocked,
-      errors,
-    });
   });
 
   // 7. Restore real files from session Trash (EXDEV-safe)
@@ -2312,15 +2683,25 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
 
     const restored: string[] = [];
     const errors: Array<{ path: string; message: string }> = [];
+    const trashDirs = new Set<string>();
 
     for (const item of record.items) {
       try {
+        trashDirs.add(path.dirname(item.trashPath));
         await fsp.mkdir(path.dirname(item.originalPath), { recursive: true });
         await moveCrossDeviceSafe(item.trashPath, item.originalPath, item.isDir);
         ioTracker.writeOps += 1;
         restored.push(item.originalPath);
       } catch (err) {
-        errors.push({ path: item.originalPath, message: (err as Error).message });
+        errors.push({ path: item.originalPath, message: formatCleanupError(err) });
+      }
+    }
+
+    for (const dir of trashDirs) {
+      try {
+        await fsp.rm(dir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup of empty staging folder
       }
     }
 

@@ -298,10 +298,40 @@ export interface CleanupResolution {
   keepBytes: number;
 }
 
+export type CleanupEngine = 'recycle-bin' | 'session-trash' | 'permanent' | 'view-only';
+
+export interface CleanupItemLog {
+  path: string;
+  name: string;
+  bytes: number;
+  status: 'removed' | 'blocked' | 'error';
+  detail?: string;
+  at: number;
+}
+
+export interface CleanupJobState {
+  phase: 'cleaning' | 'complete';
+  mode: DeleteMode;
+  engine: CleanupEngine;
+  totalTargets: number;
+  totalBytes: number;
+  processedTargets: number;
+  freedBytes: number;
+  removedCount: number;
+  blockedCount: number;
+  errorCount: number;
+  currentPath: string;
+  currentName: string;
+  recentItems: CleanupItemLog[];
+  entryId: string | null;
+  elapsedMs: number;
+}
+
 export interface TrashEntry {
   id: string;
   removedAt: number;
   mode: DeleteMode;
+  engine?: CleanupEngine;
   freedBytes: number;
   fileCount: number;
   rootNodes: ArenaNode[];

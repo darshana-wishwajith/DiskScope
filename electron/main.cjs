@@ -66,6 +66,9 @@ async function resolveBackendUrl() {
       port: 0,
       staticDir: distDir,
       production: true,
+      onTrashItem: async (targetPath) => {
+        await shell.trashItem(targetPath);
+      },
     });
     return embeddedServer.url;
   }
