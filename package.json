@@ -10,13 +10,12 @@
     "build:server": "node scripts/build-server.mjs",
     "build:electron": "npm run build && npm run build:server",
     "electron:start": "npx electron .",
+    "desktop:pack": "npm run build:electron && electron-builder",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.js",
+    "clean": "rm -rf dist dist-server dist-electron release server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/__tests__/*.test.ts",
-    "build:electron": "tsc -p tsconfig.electron.json",
-    "desktop:pack": "npm run build && npm run build:electron && electron-builder"
+    "test": "tsx --test src/engine/__tests__/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -41,30 +40,6 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.1.2",
-    "vite-plugin-electron": "^1.2.0",
-    "@types/express": "^4.17.21"
-  },
-  "build": {
-    "appId": "com.diskscope.app",
-    "productName": "DiskScope",
-    "files": [
-      "dist/**/*",
-      "dist-server/**/*",
-      "electron/**/*",
-      "package.json"
-    ],
-    "asarUnpack": [
-      "dist-server/**/*"
-    ],
-    "win": {
-      "icon": "electron/icon.ico",
-      "target": "nsis"
-    },
-    "mac": {
-      "icon": "electron/icon.png"
-    },
-    "linux": {
-      "icon": "electron/icon.png"
-    }
+    "vite-plugin-electron": "^1.2.0"
   }
 }

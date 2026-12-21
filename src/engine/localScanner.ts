@@ -302,8 +302,5 @@ export async function scanFromFileList(
 }
 
 export function isElectronDesktop(): boolean {
- return typeof window !== 'undefined' && 'diskscopeNative' in window;
+  return typeof window !== 'undefined' && 'diskscopeDesktop' in window;
 }
-// When running inside Electron, invoke the multithreaded native scanner:
-// const result = await window.diskscopeNative.startScan(mountPath);
-// Then pass result.nodes directly into buildArenaNodes(result.nodes, os);
