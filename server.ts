@@ -238,7 +238,7 @@ class WindowsTelemetryCollector {
     }
   }
 
-  private stop() {
+  stop() {
     if (!this.proc) return;
     try {
       this.proc.kill();
@@ -795,7 +795,10 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         const bus = String(d.BusType || d.InterfaceType || 'SATA');
         const media = String(d.MediaType || d.CimMediaType || 'Unspecified');
         const rawName = String(d.FriendlyName || `Disk ${devIdx}`).trim();
-        const isExternal = /usb|thunderbolt|sd|mmc|removable|external/i.test(`${bus} ${media} ${d.InterfaceType ?? ''}`);
+        const isInternalBus = /\b(nvme|sata|raid|sas|ide|pcie)\b/i.test(bus);
+        const isExternal = isInternalBus
+          ? false
+          : /usb|thunderbolt|sd|mmc|removable|external/i.test(`${bus} ${d.InterfaceType ?? ''} ${media}`);
         const kind: DriveType = isExternal
           ? 'external'
           : /nvme/i.test(`${bus} ${rawName}`)
@@ -925,29 +928,55 @@ async function discoverStorageDevices(): Promise<DevicesResponse> {
         const driveRoot = `${letter}:\\`;
         const isRemovable = l.DriveType === 2;
         const isNetwork = l.DriveType === 4;
-        const label = l.Label ? `${l.Label} (${letter}:)` : isNetwork ? `Network Drive (${letter}:)` : isRemovable ? `Removable Drive (${letter}:)` : `Local Disk (${letter}:)`;
+        const isCloudOrVirtual =
+          /@|google\s*drive|onedrive|dropbox|icloud|mega|box\s*drive|pcloud|webdav|virtual/i.test(
+            String(l.Label || ''),
+          );
+        const label = l.Label
+          ? `${l.Label} (${letter}:)`
+          : isNetwork
+            ? `Network Drive (${letter}:)`
+            : isRemovable
+              ? `Removable Drive (${letter}:)`
+              : `Local Disk (${letter}:)`;
         devices.push({
           id: `vol:${letter}`,
           name: label,
-          model: isNetwork ? 'Network share' : isRemovable ? 'Removable volume' : 'Logical volume',
+          model: isCloudOrVirtual
+            ? 'Cloud / Virtual Drive'
+            : isNetwork
+              ? 'Network share'
+              : isRemovable
+                ? 'Removable volume'
+                : 'Logical volume',
           devicePath: driveRoot,
-          kind: isRemovable || isNetwork ? 'external' : 'ssd',
-          busType: isNetwork ? 'SMB' : isRemovable ? 'USB' : (l.FileSystem || 'NTFS').toUpperCase(),
+          kind: isCloudOrVirtual || isNetwork ? 'virtual' : isRemovable ? 'external' : 'ssd',
+          busType: isCloudOrVirtual
+            ? 'CLOUD'
+            : isNetwork
+              ? 'SMB'
+              : isRemovable
+                ? 'USB'
+                : (l.FileSystem || 'NTFS').toUpperCase(),
           isExternal: isRemovable || isNetwork,
-          isVirtual: isNetwork,
+          isVirtual: isNetwork || isCloudOrVirtual,
           serial: null,
           totalCapacityBytes: total,
           usedBytes: used,
           freeBytes: free,
           allocatedPercent: calcPct(used, total),
-          health: emptyHealth('SMART telemetry is not exposed for this logical/removable volume.'),
+          health: emptyHealth(
+            isCloudOrVirtual
+              ? 'Cloud-synced virtual drive; SMART hardware telemetry does not apply.'
+              : 'SMART telemetry is not exposed for this logical/removable volume.',
+          ),
           logicalDrives: [
             {
               id: `win:${letter}`,
               label,
               devicePath: driveRoot,
               mountPath: driveRoot,
-              fileSystem: l.FileSystem || 'Unknown',
+              fileSystem: l.FileSystem || (isCloudOrVirtual ? 'CLOUD' : 'Unknown'),
               totalCapacityBytes: total,
               usedBytes: used,
               freeBytes: free,
@@ -1353,7 +1382,17 @@ async function moveCrossDeviceSafe(src: string, dest: string, isDir: boolean): P
   }
 }
 
-async function createServer() {
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  staticDir?: string;
+  production?: boolean;
+}
+
+export async function startDiskScopeServer(options: StartServerOptions = {}) {
+  const port = options.port ?? PORT;
+  const host = options.host ?? HOST;
+  const isProd = options.production ?? process.env.NODE_ENV === 'production';
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
@@ -1620,66 +1659,78 @@ async function createServer() {
     const totalBytes = sizeMb * 1024 * 1024;
     const chunkSize = 1024 * 1024;
 
-    let benchDir = os.tmpdir();
-    try {
-      await fsp.access(requestedDir, fs.constants.W_OK);
-      const st = await fsp.stat(requestedDir);
-      if (st.isDirectory()) benchDir = requestedDir;
-    } catch {
-      benchDir = os.tmpdir();
-    }
-
-    const tempFile = path.join(benchDir, `.diskscope-bench-${crypto.randomBytes(6).toString('hex')}.tmp`);
+    const candidateDirs = Array.from(new Set([requestedDir, os.tmpdir()]));
     const writeBuf = crypto.randomBytes(chunkSize);
     const readBuf = Buffer.allocUnsafe(chunkSize);
 
-    const startAll = performance.now();
-    try {
-      // Sequential write
-      const wStart = performance.now();
-      const wh = await fsp.open(tempFile, 'w');
+    let lastErr: Error | null = null;
+    for (const dir of candidateDirs) {
+      let benchDir = dir;
       try {
-        for (let offset = 0; offset < totalBytes; offset += chunkSize) {
-          const { bytesWritten } = await wh.write(writeBuf, 0, chunkSize, offset);
-          ioTracker.writeBytes += bytesWritten;
-          ioTracker.writeOps += 1;
-        }
-        await wh.sync();
-      } finally {
-        await wh.close();
+        await fsp.access(dir, fs.constants.W_OK);
+        const st = await fsp.stat(dir);
+        if (!st.isDirectory()) continue;
+      } catch {
+        continue;
       }
-      const wElapsedSec = Math.max(0.001, (performance.now() - wStart) / 1000);
 
-      // Sequential read
-      const rStart = performance.now();
-      const rh = await fsp.open(tempFile, 'r');
+      const tempFile = path.join(benchDir, `.diskscope-bench-${crypto.randomBytes(6).toString('hex')}.tmp`);
+      const startAll = performance.now();
       try {
-        for (let offset = 0; offset < totalBytes; offset += chunkSize) {
-          const { bytesRead } = await rh.read(readBuf, 0, chunkSize, offset);
-          ioTracker.readBytes += bytesRead;
-          ioTracker.readOps += 1;
-          if (bytesRead === 0) break;
+        // Sequential write
+        const wStart = performance.now();
+        const wh = await fsp.open(tempFile, 'w');
+        try {
+          for (let offset = 0; offset < totalBytes; offset += chunkSize) {
+            const { bytesWritten } = await wh.write(writeBuf, 0, chunkSize, offset);
+            ioTracker.writeBytes += bytesWritten;
+            ioTracker.writeOps += 1;
+          }
+          await wh.sync();
+        } finally {
+          await wh.close();
         }
-      } finally {
-        await rh.close();
-      }
-      const rElapsedSec = Math.max(0.001, (performance.now() - rStart) / 1000);
+        const wElapsedSec = Math.max(0.001, (performance.now() - wStart) / 1000);
 
-      const result: BenchmarkResult = {
-        deviceId,
-        targetPath: benchDir,
-        blockSizeBytes: totalBytes,
-        writeBytesPerSec: Math.round(totalBytes / wElapsedSec),
-        readBytesPerSec: Math.round(totalBytes / rElapsedSec),
-        elapsedMs: Math.round(performance.now() - startAll),
-        timestamp: Date.now(),
-      };
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message || 'Speed benchmark failed' });
-    } finally {
-      await fsp.rm(tempFile, { force: true }).catch(() => {});
+        // Sequential read
+        const rStart = performance.now();
+        const rh = await fsp.open(tempFile, 'r');
+        try {
+          for (let offset = 0; offset < totalBytes; offset += chunkSize) {
+            const { bytesRead } = await rh.read(readBuf, 0, chunkSize, offset);
+            ioTracker.readBytes += bytesRead;
+            ioTracker.readOps += 1;
+            if (bytesRead === 0) break;
+          }
+        } finally {
+          await rh.close();
+        }
+        const rElapsedSec = Math.max(0.001, (performance.now() - rStart) / 1000);
+
+        const result: BenchmarkResult = {
+          deviceId,
+          targetPath: benchDir,
+          blockSizeBytes: totalBytes,
+          writeBytesPerSec: Math.round(totalBytes / wElapsedSec),
+          readBytesPerSec: Math.round(totalBytes / rElapsedSec),
+          elapsedMs: Math.round(performance.now() - startAll),
+          timestamp: Date.now(),
+        };
+        res.json(result);
+        return;
+      } catch (err) {
+        lastErr = err as Error;
+        // On Windows C:\ root (EPERM/EACCES) or restricted mounts (/proc), fall back to os.tmpdir()
+        if (dir !== os.tmpdir()) {
+          continue;
+        }
+        break;
+      } finally {
+        await fsp.rm(tempFile, { force: true }).catch(() => {});
+      }
     }
+
+    res.status(500).json({ error: lastErr?.message || 'Speed benchmark failed' });
   });
 
   // 4. Real-time streaming filesystem scan (SSE) with O(1) BFS queue
@@ -2119,8 +2170,8 @@ async function createServer() {
     res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
   });
 
-  if (process.env.NODE_ENV === 'production') {
-    const distDir = path.resolve(process.cwd(), 'dist');
+  if (isProd) {
+    const distDir = path.resolve(options.staticDir ?? path.join(process.cwd(), 'dist'));
     app.use(express.static(distDir));
     app.use((req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
@@ -2135,12 +2186,40 @@ async function createServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`DiskScope live server listening on http://${HOST}:${PORT}`);
+  const server = await new Promise<import('node:http').Server>((resolve, reject) => {
+    const s = app.listen(port, host, () => resolve(s));
+    s.on('error', reject);
   });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  const urlHost = host === '0.0.0.0' ? '127.0.0.1' : host;
+  const url = `http://${urlHost}:${actualPort}`;
+  console.log(`DiskScope live server listening on ${url}`);
+
+  return {
+    app,
+    server,
+    port: actualPort,
+    url,
+    close: async () => {
+      windowsTelemetry.stop();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start DiskScope server:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) ||
+  (typeof process !== 'undefined' &&
+    Boolean(process.argv[1]) &&
+    /server\.(ts|js|mjs|cjs)$/.test(path.basename(process.argv[1])));
+
+if (isDirectRun) {
+  startDiskScopeServer().catch((err) => {
+    console.error('Failed to start DiskScope server:', err);
+    process.exit(1);
+  });
+}

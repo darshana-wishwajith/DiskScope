@@ -3,12 +3,16 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:server": "node scripts/build-server.mjs",
+    "build:electron": "npm run build && npm run build:server",
+    "electron:start": "npx electron .",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/engine/__tests__/*.test.ts"
   },

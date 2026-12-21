@@ -11,6 +11,20 @@ import type {
   TelemetryPacket,
 } from './types';
 
+function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const override = (window as { __DISKSCOPE_API_BASE__?: string }).__DISKSCOPE_API_BASE__;
+    if (typeof override === 'string' && override.trim()) {
+      return override.replace(/\/+$/, '');
+    }
+  }
+  return '';
+}
+
+function apiUrl(endpoint: string): string {
+  return `${getApiBase()}${endpoint}`;
+}
+
 class NonJsonApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -189,12 +203,22 @@ export async function fetchStorageDevices(
   forceRefresh = false,
   signal?: AbortSignal,
 ): Promise<DevicesResponse> {
-  const url = forceRefresh ? '/api/devices?refresh=1' : '/api/devices';
-  const res = await fetch(url, {
-    signal,
-    cache: 'no-store',
-    headers: { Accept: 'application/json' },
-  });
+  const endpoint = forceRefresh ? '/api/devices?refresh=1' : '/api/devices';
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(endpoint), {
+      signal,
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+  } catch (networkErr) {
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+      throw new Error(
+        'Electron loaded dist/index.html over file:// without starting the DiskScope backend server. Use the updated electron/main.cjs to launch the embedded HTTP server.',
+      );
+    }
+    throw networkErr;
+  }
 
   try {
     return await parseJsonResponse<DevicesResponse>(res, '/api/devices');
@@ -207,7 +231,7 @@ export async function fetchStorageDevices(
 
     // Try backwards-compatible /api/drives if running against an older backend
     try {
-      const legacyRes = await fetch('/api/drives', {
+      const legacyRes = await fetch(apiUrl('/api/drives'), {
         signal,
         cache: 'no-store',
         headers: { Accept: 'application/json' },
@@ -224,7 +248,7 @@ export function subscribeTelemetry(
   onPacket: (packet: TelemetryPacket) => void,
   onError?: () => void,
 ): () => void {
-  const source = new EventSource('/api/telemetry/stream');
+  const source = new EventSource(apiUrl('/api/telemetry/stream'));
   source.addEventListener('telemetry', (event) => {
     try {
       const data = JSON.parse((event as MessageEvent).data) as TelemetryPacket;
@@ -244,7 +268,7 @@ export async function runDeviceBenchmark(
   mountPath: string,
   sizeMb = 16,
 ): Promise<BenchmarkResult> {
-  const res = await fetch('/api/benchmark', {
+  const res = await fetch(apiUrl('/api/benchmark'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ deviceId, mountPath, sizeMb }),
@@ -259,7 +283,7 @@ export function scanLiveServerPath(
 ): Promise<ScanVolume> {
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({ path: targetPath });
-    const source = new EventSource(`/api/scan/stream?${params.toString()}`);
+    const source = new EventSource(apiUrl(`/api/scan/stream?${params.toString()}`));
 
     const cleanup = () => {
       source.close();
@@ -365,7 +389,7 @@ export async function findServerDuplicates(
     files.push({ id: node.id, path: node.path, size: node.size });
   }
 
-  const res = await fetch('/api/duplicates', {
+  const res = await fetch(apiUrl('/api/duplicates'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ files, minSizeBytes }),
@@ -382,7 +406,7 @@ export async function executeServerCleanup(
   blocked: Array<{ path: string; reason: string }>;
   errors: Array<{ path: string; message: string }>;
 }> {
-  const res = await fetch('/api/cleanup', {
+  const res = await fetch(apiUrl('/api/cleanup'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ targets, mode }),
@@ -394,7 +418,7 @@ export async function restoreServerTrash(entryId: string): Promise<{
   restored: string[];
   errors: Array<{ path: string; message: string }>;
 }> {
-  const res = await fetch('/api/restore', {
+  const res = await fetch(apiUrl('/api/restore'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ entryId }),
