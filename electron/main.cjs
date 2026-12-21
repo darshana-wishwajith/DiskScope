@@ -48,9 +48,12 @@ async function resolveBackendUrl() {
     return devUrl;
   }
 
-  const rootDir = path.resolve(__dirname, '..');
+  const rootDir = app.getAppPath();
   const distDir = path.join(rootDir, 'dist');
-  const bundledServer = path.join(rootDir, 'dist-server', 'server.cjs');
+  const unpackedServer = path.join(process.resourcesPath || rootDir, 'app.asar.unpacked', 'dist-server', 'server.cjs');
+  const bundledServer = fs.existsSync(unpackedServer)
+    ? unpackedServer
+    : path.join(rootDir, 'dist-server', 'server.cjs');
 
   // 2. Production / built Electron app: embed Express directly on an ephemeral loopback port
   if (fs.existsSync(bundledServer) && fs.existsSync(path.join(distDir, 'index.html'))) {
@@ -92,6 +95,7 @@ async function createMainWindow() {
     minHeight: 640,
     backgroundColor: '#0D0F12',
     title: 'DiskScope',
+    icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -152,6 +156,9 @@ async function shutdownBackend() {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.diskscope.app');
+  }
   void createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

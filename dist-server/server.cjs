@@ -24160,6 +24160,42 @@ async function discoverStorageDevices() {
         $ErrorActionPreference = 'SilentlyContinue'
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+        # Optional WMI root/wmi SMART attribute fallback (works on SATA/NVMe when run elevated)
+        $wmiSmart = @{}
+        $wmiFail = @{}
+        try {
+          foreach ($fp in @(Get-CimInstance -Namespace rootwmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction SilentlyContinue)) {
+            $wmiFail[[string]$fp.InstanceName] = [bool]$fp.PredictFailure
+          }
+          foreach ($sd in @(Get-CimInstance -Namespace rootwmi -ClassName MSStorageDriver_ATAPISmartData -ErrorAction SilentlyContinue)) {
+            $raw = $sd.VendorSpecific
+            if ($raw -and $raw.Length -ge 362) {
+              $parsed = @{ Temp = $null; Poh = $null; Cycles = $null; Realloc = $null; Uncorr = $null; Wear = $null }
+              for ($i = 2; $i + 11 -lt 362; $i += 12) {
+                $id = [int]$raw[$i]
+                if ($id -eq 0) { continue }
+                $val = [int64]$raw[$i + 5] + ([int64]$raw[$i + 6] -shl 8) + ([int64]$raw[$i + 7] -shl 16) + ([int64]$raw[$i + 8] -shl 24)
+                $norm = [int]$raw[$i + 3]
+                if ($id -eq 194 -or $id -eq 190) {
+                  $t = [int]($raw[$i + 5])
+                  if ($t -gt 0 -and $t -lt 120) { $parsed.Temp = $t }
+                } elseif ($id -eq 9) {
+                  $parsed.Poh = $val
+                } elseif ($id -eq 12) {
+                  $parsed.Cycles = $val
+                } elseif ($id -eq 5) {
+                  $parsed.Realloc = $val
+                } elseif ($id -eq 198 -or $id -eq 187) {
+                  if ($null -eq $parsed.Uncorr) { $parsed.Uncorr = $val } else { $parsed.Uncorr += $val }
+                } elseif ($id -eq 231 -or $id -eq 233) {
+                  if ($norm -ge 0 -and $norm -le 100) { $parsed.Wear = 100 - $norm }
+                }
+              }
+              $wmiSmart[[string]$sd.InstanceName] = $parsed
+            }
+          }
+        } catch {}
+
         # Build physical disk lookup from Get-PhysicalDisk (provides SSD/HDD MediaType & BusType & SMART)
         $physMap = @{}
         foreach ($pd in @(Get-PhysicalDisk)) {
@@ -24177,6 +24213,8 @@ async function discoverStorageDevices() {
             Temp = if ($rel -and $rel.Temperature -gt 0 -and $rel.Temperature -lt 150) { [int]$rel.Temperature } else { $null }
             Wear = if ($rel -and $null -ne $rel.Wear) { [int]$rel.Wear } else { $null }
             PowerOnHours = if ($rel -and $null -ne $rel.PowerOnHours) { [int64]$rel.PowerOnHours } else { $null }
+            PowerCycles = $null
+            Realloc = $null
             ReadErr = if ($rel -and $null -ne $rel.ReadErrorsUncorrected) { [int64]$rel.ReadErrorsUncorrected } else { $null }
             WriteErr = if ($rel -and $null -ne $rel.WriteErrorsUncorrected) { [int64]$rel.WriteErrorsUncorrected } else { $null }
           }
@@ -24221,6 +24259,28 @@ async function discoverStorageDevices() {
             }
           }
 
+          # Enrich missing SMART attributes via WMI rootwmi match on PNPDeviceID prefix
+          $pnp = [string]$cd.PNPDeviceID
+          $wm = $null
+          $wf = $null
+          if ($pnp) {
+            foreach ($k in $wmiSmart.Keys) {
+              if ($k -like "$pnp*" -or $pnp -like "$k*") { $wm = $wmiSmart[$k]; break }
+            }
+            foreach ($k in $wmiFail.Keys) {
+              if ($k -like "$pnp*" -or $pnp -like "$k*") { $wf = $wmiFail[$k]; break }
+            }
+          }
+          $effTemp = if ($meta -and $null -ne $meta.Temp) { $meta.Temp } elseif ($wm -and $null -ne $wm.Temp) { $wm.Temp } else { $null }
+          $effWear = if ($meta -and $null -ne $meta.Wear) { $meta.Wear } elseif ($wm -and $null -ne $wm.Wear) { $wm.Wear } else { $null }
+          $effPoh = if ($meta -and $null -ne $meta.PowerOnHours) { $meta.PowerOnHours } elseif ($wm -and $null -ne $wm.Poh) { $wm.Poh } else { $null }
+          $effCycles = if ($wm -and $null -ne $wm.Cycles) { $wm.Cycles } else { $null }
+          $effRealloc = if ($wm -and $null -ne $wm.Realloc) { $wm.Realloc } else { $null }
+          $effUncorr = if ($meta -and ($null -ne $meta.ReadErr -or $null -ne $meta.WriteErr)) {
+            [int64](if ($meta.ReadErr) { $meta.ReadErr } else { 0 }) + [int64](if ($meta.WriteErr) { $meta.WriteErr } else { 0 })
+          } elseif ($wm -and $null -ne $wm.Uncorr) { $wm.Uncorr } else { $null }
+          $effHealth = if ($wf -eq $true) { 'Pred Fail' } elseif ($meta -and $meta.HealthStatus) { $meta.HealthStatus } else { [string]$cd.Status }
+
           $disks += [PSCustomObject]@{
             DeviceId = $idx
             FriendlyName = if ($meta -and $meta.FriendlyName) { $meta.FriendlyName } else { [string]$cd.Model }
@@ -24231,10 +24291,13 @@ async function discoverStorageDevices() {
             Size = if ($meta -and $meta.Size -gt 0) { $meta.Size } else { [int64]$cd.Size }
             Serial = if ($meta -and $meta.Serial) { $meta.Serial } else { [string]$cd.SerialNumber }
             Firmware = if ($meta -and $meta.Firmware) { $meta.Firmware } else { [string]$cd.FirmwareRevision }
-            HealthStatus = if ($meta -and $meta.HealthStatus) { $meta.HealthStatus } else { [string]$cd.Status }
-            Temp = if ($meta) { $meta.Temp } else { $null }
-            Wear = if ($meta) { $meta.Wear } else { $null }
-            PowerOnHours = if ($meta) { $meta.PowerOnHours } else { $null }
+            HealthStatus = $effHealth
+            Temp = $effTemp
+            Wear = $effWear
+            PowerOnHours = $effPoh
+            PowerCycles = $effCycles
+            Realloc = $effRealloc
+            Uncorr = $effUncorr
             ReadErr = if ($meta) { $meta.ReadErr } else { $null }
             WriteErr = if ($meta) { $meta.WriteErr } else { $null }
             Partitions = @($parts)
@@ -24310,9 +24373,9 @@ async function discoverStorageDevices() {
           temperatureC: tempC,
           wearPercent: typeof d.Wear === "number" ? d.Wear : null,
           powerOnHours: typeof d.PowerOnHours === "number" ? d.PowerOnHours : null,
-          powerCycles: null,
-          reallocatedSectors: null,
-          uncorrectableErrors: typeof d.ReadErr === "number" || typeof d.WriteErr === "number" ? (d.ReadErr || 0) + (d.WriteErr || 0) : null,
+          powerCycles: typeof d.PowerCycles === "number" ? d.PowerCycles : null,
+          reallocatedSectors: typeof d.Realloc === "number" ? d.Realloc : null,
+          uncorrectableErrors: typeof d.Uncorr === "number" ? d.Uncorr : typeof d.ReadErr === "number" || typeof d.WriteErr === "number" ? (d.ReadErr || 0) + (d.WriteErr || 0) : null,
           mediaErrors: null,
           hostReadsBytes: null,
           hostWritesBytes: null,
@@ -25050,9 +25113,15 @@ data: ${JSON.stringify(packet)}
     }
     res.status(500).json({ error: lastErr?.message || "Speed benchmark failed" });
   });
+  const WINDOWS_SKIP_DIRS = /* @__PURE__ */ new Set([
+    "$recycle.bin",
+    "system volume information",
+    "recovery",
+    "config.msi"
+  ]);
   app.get("/api/scan/stream", async (req, res) => {
     const requestedPath = String(req.query.path || process.cwd());
-    const maxNodes = Math.min(18e4, Math.max(1e3, Number(req.query.maxNodes) || 6e4));
+    const maxNodes = Math.min(25e4, Math.max(1e3, Number(req.query.maxNodes) || 1e5));
     const rootPath = import_node_path.default.resolve(requestedPath);
     const hostOs = getHostOS();
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -25092,155 +25161,224 @@ data: ${JSON.stringify(data)}
           }
         }
       }
-      const nodes = [
-        {
-          id: 0,
-          parentId: null,
-          name: rootPath === "/" ? "/" : import_node_path.default.basename(rootPath) || rootPath,
-          path: rootPath,
-          isDir: true,
-          size: 0,
-          lastModified: rootStat.mtimeMs
-        }
-      ];
+      const rootNode = {
+        id: 0,
+        parentId: null,
+        name: rootPath === "/" ? "/" : import_node_path.default.basename(rootPath) || rootPath,
+        path: rootPath,
+        isDir: true,
+        size: 0,
+        lastModified: rootStat.mtimeMs
+      };
+      const metaBase = {
+        id: `live:${rootPath}`,
+        label: rootPath === "/" ? "Root Filesystem (/)" : import_node_path.default.basename(rootPath) || rootPath,
+        mountPath: rootPath,
+        os: hostOs,
+        driveType: matchedDevice?.kind ?? "virtual",
+        fileSystem: matchedFs,
+        totalCapacityBytes: fsBytes?.total ?? 0
+      };
+      emit("meta", {
+        ...metaBase,
+        rootNode,
+        maxNodes
+      });
       const queue = [{ id: 0, dirPath: rootPath }];
       let qIdx = 0;
       let nextId = 1;
       let filesScanned = 0;
       let foldersScanned = 1;
       let bytesScanned = 0;
+      let totalNodes = 1;
       let truncated = false;
+      let latestPath = rootPath;
+      let pendingBatch = [];
+      let emittedAnyBatch = false;
       let lastEmit = performance.now();
-      emit("progress", {
-        phase: "enumerating",
-        percent: 5,
-        filesScanned: 0,
-        foldersScanned: 1,
-        bytesScanned: 0,
-        filesPerSecond: 0,
-        currentPath: rootPath,
-        elapsedMs: 1
+      let activeWorkers = 0;
+      const buildProgress = (phase, pathOverride) => {
+        const elapsedMs = Math.max(1, performance.now() - start);
+        const pending = Math.max(0, queue.length - qIdx) + activeWorkers;
+        const capRatio = totalNodes / maxNodes;
+        const bfsRatio = totalNodes / Math.max(1, totalNodes + pending * 5);
+        const rawPct = Math.max(capRatio * 96, bfsRatio * 94);
+        return {
+          phase,
+          percent: Math.min(97, Math.max(4, Math.round(rawPct))),
+          filesScanned,
+          foldersScanned,
+          bytesScanned,
+          filesPerSecond: Math.round(filesScanned / elapsedMs * 1e3),
+          currentPath: pathOverride ?? latestPath,
+          elapsedMs
+        };
+      };
+      const flushBatch = (force = false) => {
+        if (aborted) return;
+        const now = performance.now();
+        const elapsedSinceEmit = now - lastEmit;
+        const shouldEmitFirst = !emittedAnyBatch && (pendingBatch.length >= 40 || elapsedSinceEmit >= 90);
+        const shouldEmitNext = emittedAnyBatch && (pendingBatch.length >= 350 || elapsedSinceEmit >= 140);
+        if (pendingBatch.length > 0 && (force || shouldEmitFirst || shouldEmitNext)) {
+          const batchToSend = pendingBatch;
+          pendingBatch = [];
+          emittedAnyBatch = true;
+          lastEmit = now;
+          emit("batch", {
+            nodes: batchToSend,
+            stats: buildProgress("enumerating")
+          });
+        } else if (pendingBatch.length === 0 && elapsedSinceEmit >= 160 && !force) {
+          lastEmit = now;
+          emit("progress", buildProgress("enumerating"));
+        }
+      };
+      let waiters = [];
+      const notifyAll = () => {
+        if (waiters.length === 0) return;
+        const list = waiters;
+        waiters = [];
+        for (const fn of list) fn();
+      };
+      const waitForWork = () => new Promise((resolve) => {
+        waiters.push(resolve);
       });
-      while (qIdx < queue.length && !aborted) {
-        if (nodes.length >= maxNodes) {
-          truncated = true;
-          break;
+      const STAT_CHUNK_SIZE = 32;
+      const WORKER_COUNT = 16;
+      const isWin = hostOs === "windows";
+      const fallbackDirTime = Date.now();
+      const processDirectory = async (current) => {
+        if (aborted || truncated) return;
+        if (hostOs === "linux" && rootPath === "/" && VIRTUAL_LINUX_MOUNTS.has(current.dirPath)) {
+          return;
         }
-        const current = queue[qIdx++];
-        if (hostOs === "linux" && VIRTUAL_LINUX_MOUNTS.has(current.dirPath) && rootPath === "/") {
-          continue;
-        }
-        let dir;
+        let entries;
         try {
-          dir = await import_promises.default.opendir(current.dirPath, { bufferSize: 128 });
+          entries = await import_promises.default.readdir(current.dirPath, { withFileTypes: true });
         } catch {
-          continue;
+          return;
         }
-        try {
-          for await (const dirent of dir) {
-            if (aborted) break;
-            if (nodes.length >= maxNodes) {
+        if (aborted || truncated) return;
+        latestPath = current.dirPath;
+        const fileEntries = [];
+        for (let i = 0; i < entries.length; i++) {
+          if (aborted) return;
+          if (totalNodes >= maxNodes) {
+            truncated = true;
+            break;
+          }
+          const dirent = entries[i];
+          if (dirent.isSymbolicLink()) continue;
+          const name = dirent.name;
+          const fullPath = import_node_path.default.join(current.dirPath, name);
+          if (dirent.isDirectory()) {
+            if (isWin && WINDOWS_SKIP_DIRS.has(name.toLowerCase())) continue;
+            if (hostOs === "linux" && rootPath === "/" && VIRTUAL_LINUX_MOUNTS.has(fullPath)) {
+              continue;
+            }
+            const id = nextId++;
+            totalNodes++;
+            foldersScanned++;
+            const dirNode = {
+              id,
+              parentId: current.id,
+              name,
+              path: fullPath,
+              isDir: true,
+              size: 0,
+              lastModified: fallbackDirTime
+            };
+            pendingBatch.push(dirNode);
+            queue.push({ id, dirPath: fullPath });
+          } else if (dirent.isFile()) {
+            fileEntries.push({ name, fullPath });
+          }
+        }
+        if (queue.length > qIdx) notifyAll();
+        flushBatch(false);
+        for (let i = 0; i < fileEntries.length; i += STAT_CHUNK_SIZE) {
+          if (aborted || totalNodes >= maxNodes) {
+            if (totalNodes >= maxNodes) truncated = true;
+            break;
+          }
+          const remainingBudget = maxNodes - totalNodes;
+          const end = Math.min(fileEntries.length, i + STAT_CHUNK_SIZE, i + remainingBudget);
+          const slice = fileEntries.slice(i, end);
+          const results = await Promise.all(
+            slice.map(async (item) => {
+              try {
+                const st = await import_promises.default.lstat(item.fullPath);
+                return { item, size: st.size, mtime: st.mtimeMs };
+              } catch {
+                return null;
+              }
+            })
+          );
+          if (aborted) return;
+          for (let j = 0; j < results.length; j++) {
+            const r = results[j];
+            if (!r) continue;
+            if (totalNodes >= maxNodes) {
               truncated = true;
               break;
             }
-            if (dirent.isSymbolicLink()) continue;
-            const fullPath = import_node_path.default.join(current.dirPath, dirent.name);
-            if (hostOs === "linux" && VIRTUAL_LINUX_MOUNTS.has(fullPath) && rootPath === "/") {
-              continue;
-            }
-            if (dirent.isDirectory()) {
-              const id = nextId++;
-              let mtime = Date.now();
-              try {
-                const st = await import_promises.default.lstat(fullPath);
-                mtime = st.mtimeMs;
-                ioTracker.readOps += 1;
-              } catch {
-              }
-              nodes.push({
-                id,
-                parentId: current.id,
-                name: dirent.name,
-                path: fullPath,
-                isDir: true,
-                size: 0,
-                lastModified: mtime
-              });
-              foldersScanned++;
-              queue.push({ id, dirPath: fullPath });
-            } else if (dirent.isFile()) {
-              try {
-                const st = await import_promises.default.lstat(fullPath);
-                nodes.push({
-                  id: nextId++,
-                  parentId: current.id,
-                  name: dirent.name,
-                  path: fullPath,
-                  isDir: false,
-                  size: st.size,
-                  lastModified: st.mtimeMs
-                });
-                filesScanned++;
-                bytesScanned += st.size;
-                ioTracker.scanBytes += st.size;
-                ioTracker.readOps += 1;
-              } catch {
-                continue;
-              }
-            }
-            const now = performance.now();
-            if (now - lastEmit >= 65) {
-              const elapsedMs = Math.max(1, now - start);
-              const pending = queue.length - qIdx;
-              const pct = Math.min(95, Math.round(nodes.length / Math.max(1, nodes.length + pending * 4) * 92));
-              emit("progress", {
-                phase: "enumerating",
-                percent: Math.max(6, pct),
-                filesScanned,
-                foldersScanned,
-                bytesScanned,
-                filesPerSecond: Math.round(filesScanned / elapsedMs * 1e3),
-                currentPath: fullPath,
-                elapsedMs
-              });
-              lastEmit = now;
-            }
+            const fileNode = {
+              id: nextId++,
+              parentId: current.id,
+              name: r.item.name,
+              path: r.item.fullPath,
+              isDir: false,
+              size: r.size,
+              lastModified: r.mtime
+            };
+            pendingBatch.push(fileNode);
+            totalNodes++;
+            filesScanned++;
+            bytesScanned += r.size;
+            ioTracker.scanBytes += r.size;
+            ioTracker.readOps += 1;
+            latestPath = r.item.fullPath;
           }
-        } catch {
+          flushBatch(false);
         }
-      }
+      };
+      const runWorker = async () => {
+        while (!aborted && !truncated) {
+          if (qIdx < queue.length) {
+            const current = queue[qIdx++];
+            activeWorkers++;
+            try {
+              await processDirectory(current);
+            } finally {
+              activeWorkers--;
+            }
+            continue;
+          }
+          if (activeWorkers === 0) break;
+          await waitForWork();
+        }
+        notifyAll();
+      };
+      emit("progress", buildProgress("enumerating", rootPath));
+      await Promise.all(Array.from({ length: WORKER_COUNT }, () => runWorker()));
       if (aborted) {
         res.end();
         return;
       }
+      flushBatch(true);
       const durationMs = Math.max(1, performance.now() - start);
-      emit("progress", {
-        phase: "indexing",
-        percent: 98,
-        filesScanned,
-        foldersScanned,
-        bytesScanned,
-        filesPerSecond: Math.round(filesScanned / durationMs * 1e3),
-        currentPath: "Finalizing flat arena index",
-        elapsedMs: durationMs
-      });
       emit("complete", {
         meta: {
-          id: `live:${rootPath}`,
-          label: rootPath === "/" ? "Root Filesystem (/)" : import_node_path.default.basename(rootPath) || rootPath,
-          mountPath: rootPath,
-          os: hostOs,
-          driveType: matchedDevice?.kind ?? "virtual",
-          fileSystem: matchedFs,
-          totalCapacityBytes: fsBytes?.total ?? Math.max(bytesScanned, 1),
+          ...metaBase,
+          totalCapacityBytes: metaBase.totalCapacityBytes || Math.max(bytesScanned, 1),
           usedBytes: bytesScanned,
           durationMs,
           filesScanned,
           foldersScanned,
           filesPerSecond: Math.round(filesScanned / durationMs * 1e3),
           truncated
-        },
-        nodes
+        }
       });
       res.end();
     } catch (err) {

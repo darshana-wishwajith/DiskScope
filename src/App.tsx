@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -19,6 +22,7 @@ import {
   Search,
   Shield,
   SlidersHorizontal,
+  Square,
   Sun,
   Trash2,
   Usb,
@@ -127,8 +131,11 @@ export default function App() {
   const [scanError, setScanError] = useState<string | null>(null);
   const [customPath, setCustomPath] = useState('');
 
-  // Drill-down & filter state
+  // Drill-down navigation history & filter state
   const [folderId, setFolderId] = useState<number>(0);
+  const [navHistory, setNavHistory] = useState<number[]>([0]);
+  const [navIndex, setNavIndex] = useState<number>(0);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<FileCategory | 'all'>('all');
@@ -142,6 +149,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
+  const stopScanRef = useRef<AbortController | null>(null);
 
   // Sync dual theme class to <html>
   useEffect(() => {
@@ -239,16 +247,34 @@ export default function App() {
     [showToast],
   );
 
+  const stopActiveScan = useCallback(() => {
+    if (stopScanRef.current && !stopScanRef.current.signal.aborted) {
+      stopScanRef.current.abort();
+      return;
+    }
+    // Fallback for local picker / before live stream exists
+    scanAbortRef.current?.abort();
+    setScanning(false);
+    setScanProgress(null);
+  }, []);
+
   const startLiveScan = useCallback(
     async (targetPath: string) => {
       scanAbortRef.current?.abort();
       const controller = new AbortController();
+      const stopController = new AbortController();
       scanAbortRef.current = controller;
+      stopScanRef.current = stopController;
 
       setMobileNavOpen(false);
       setScanning(true);
       setScanError(null);
       setHoveredNodeId(null);
+      setQueuedIds(new Set());
+      setTrashHistory([]);
+      setSearchQuery('');
+      setCategoryFilter('all');
+      setCustomPath(targetPath);
       setScanProgress({
         phase: 'enumerating',
         percent: 4,
@@ -260,27 +286,58 @@ export default function App() {
         elapsedMs: 0,
       });
 
+      let receivedFirstBatch = false;
+
       try {
         const next = await scanLiveServerPath(
           targetPath,
           (p) => setScanProgress(p),
           controller.signal,
+          {
+            stopSignal: stopController.signal,
+            onBatch: (partial) => {
+              if (controller.signal.aborted) return;
+              setVolume(partial);
+              if (!receivedFirstBatch) {
+                receivedFirstBatch = true;
+                setFolderId(partial.rootId);
+                setNavHistory([partial.rootId]);
+                setNavIndex(0);
+                setCustomPath(partial.mountPath);
+              } else {
+                setFolderId((curr) => (partial.nodes.has(curr) ? curr : partial.rootId));
+              }
+            },
+          },
         );
         if (controller.signal.aborted) return;
         setVolume(next);
-        setFolderId(next.rootId);
-        setQueuedIds(new Set());
-        setTrashHistory([]);
-        setSearchQuery('');
-        setCategoryFilter('all');
+        setFolderId((curr) => {
+          const valid = receivedFirstBatch && next.nodes.has(curr);
+          if (!valid) {
+            setNavHistory([next.rootId]);
+            setNavIndex(0);
+            return next.rootId;
+          }
+          return curr;
+        });
         setCustomPath(next.mountPath);
-        showToast(
-          `Scanned ${formatCount(next.scanStats.filesScanned)} files in ${formatDuration(next.scanStats.durationMs)}`,
-        );
+        if (next.scanStats.engineLabel.includes('stopped early')) {
+          showToast(
+            `Stopped at ${formatCount(next.scanStats.filesScanned)} files (${formatBytes(next.usedBytes)}) — ready to clean`,
+          );
+        } else {
+          showToast(
+            `Scanned ${formatCount(next.scanStats.filesScanned)} files in ${formatDuration(next.scanStats.durationMs)}`,
+          );
+        }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         setScanError((err as Error).message || 'Unable to scan the requested path.');
       } finally {
+        if (stopScanRef.current === stopController) {
+          stopScanRef.current = null;
+        }
         if (!controller.signal.aborted) {
           setScanning(false);
           setScanProgress(null);
@@ -386,7 +443,64 @@ export default function App() {
     [volume, queuedIds],
   );
 
-  // Keyboard navigation: Escape / Backspace steps up one folder
+  const navigateToFolder = useCallback(
+    (targetId: number) => {
+      if (!volume || !volume.nodes.has(targetId) || targetId === folderId) return;
+      setFolderId(targetId);
+      setHoveredNodeId(null);
+      setNavHistory((prev) => {
+        const sliced = prev.slice(0, navIndex + 1);
+        if (sliced[sliced.length - 1] === targetId) return sliced;
+        return [...sliced, targetId];
+      });
+      setNavIndex((prev) => prev + 1);
+    },
+    [volume, folderId, navIndex],
+  );
+
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navHistory.length - 1;
+
+  const handleGoBack = useCallback(() => {
+    if (!volume || navIndex <= 0) return;
+    let idx = navIndex - 1;
+    while (idx >= 0 && !volume.nodes.has(navHistory[idx])) {
+      idx--;
+    }
+    if (idx >= 0) {
+      setNavIndex(idx);
+      setFolderId(navHistory[idx]);
+      setHoveredNodeId(null);
+    }
+  }, [volume, navHistory, navIndex]);
+
+  const handleGoForward = useCallback(() => {
+    if (!volume || navIndex >= navHistory.length - 1) return;
+    let idx = navIndex + 1;
+    while (idx < navHistory.length && !volume.nodes.has(navHistory[idx])) {
+      idx++;
+    }
+    if (idx < navHistory.length) {
+      setNavIndex(idx);
+      setFolderId(navHistory[idx]);
+      setHoveredNodeId(null);
+    }
+  }, [volume, navHistory, navIndex]);
+
+  const handleCopyCurrentPath = useCallback(async () => {
+    const text = currentFolder?.path ?? volume?.mountPath;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPath(true);
+      showToast('Copied current directory path');
+      window.setTimeout(() => setCopiedPath(false), 1800);
+    } catch {
+      showToast('Unable to copy path to clipboard');
+    }
+  }, [currentFolder, volume, showToast]);
+
+  // Keyboard navigation: Alt+Left Back, Alt+Right Forward, Escape / Backspace Up
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (drawerOpen) {
@@ -395,21 +509,30 @@ export default function App() {
       }
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (activeTab !== 'analyzer') return;
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleGoBack();
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleGoForward();
+        return;
+      }
       if (e.key === 'Escape' || e.key === 'Backspace') {
         if (
-          activeTab === 'analyzer' &&
           currentFolder?.parentId !== null &&
           currentFolder?.parentId !== undefined
         ) {
           e.preventDefault();
-          setFolderId(currentFolder.parentId);
-          setHoveredNodeId(null);
+          navigateToFolder(currentFolder.parentId);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, currentFolder, drawerOpen]);
+  }, [activeTab, currentFolder, drawerOpen, handleGoBack, handleGoForward, navigateToFolder]);
 
   const handleScanLocalFolder = async () => {
     setMobileNavOpen(false);
@@ -421,6 +544,8 @@ export default function App() {
         const next = await scanWithDirectoryPicker((p) => setScanProgress(p));
         setVolume(next);
         setFolderId(next.rootId);
+        setNavHistory([next.rootId]);
+        setNavIndex(0);
         setQueuedIds(new Set());
         setTrashHistory([]);
         setSearchQuery('');
@@ -455,6 +580,8 @@ export default function App() {
       const next = await scanFromFileList(fileList, (p) => setScanProgress(p));
       setVolume(next);
       setFolderId(next.rootId);
+      setNavHistory([next.rootId]);
+      setNavIndex(0);
       setQueuedIds(new Set());
       setTrashHistory([]);
       setSearchQuery('');
@@ -652,9 +779,8 @@ export default function App() {
 
   const handleInspectFolder = (targetFolderId: number) => {
     if (volume?.nodes.has(targetFolderId)) {
-      setFolderId(targetFolderId);
+      navigateToFolder(targetFolderId);
       setActiveTab('analyzer');
-      setHoveredNodeId(null);
     }
   };
 
@@ -723,9 +849,16 @@ export default function App() {
         {/* Minimal Instrument Wordmark */}
         <div className="flex h-13 shrink-0 items-center justify-between border-b border-zinc-200 px-4 dark:border-zinc-800">
           <div className="flex items-center gap-2">
-            <HardDrive className="h-4 w-4 text-zinc-900 dark:text-zinc-100" />
+            <img
+              src="/icon.png"
+              alt="DiskScope"
+              className="h-6 w-6 rounded-md object-cover shrink-0"
+            />
             <span className="font-display text-[15px] font-semibold tracking-tight text-zinc-900 whitespace-nowrap dark:text-zinc-100">
               DiskScope
+            </span>
+            <span className="font-mono text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
+              v1.1.0
             </span>
           </div>
           <button
@@ -1008,22 +1141,45 @@ export default function App() {
 
             {volume && activeTab === 'analyzer' ? (
               <div className="flex min-w-0 items-center gap-1 text-[13px]">
-                <button
-                  type="button"
-                  disabled={!canStepUp}
-                  onClick={() => {
-                    if (
-                      currentFolder?.parentId !== null &&
-                      currentFolder?.parentId !== undefined
-                    ) {
-                      setFolderId(currentFolder.parentId);
-                    }
-                  }}
-                  aria-label="Up one folder"
-                  className="mr-1 rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-35 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </button>
+                <div className="mr-1 flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={!canGoBack}
+                    onClick={handleGoBack}
+                    title="Back (Alt+Left)"
+                    aria-label="Go back to previous folder"
+                    className="rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canGoForward}
+                    onClick={handleGoForward}
+                    title="Forward (Alt+Right)"
+                    aria-label="Go forward to next folder"
+                    className="rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canStepUp}
+                    onClick={() => {
+                      if (
+                        currentFolder?.parentId !== null &&
+                        currentFolder?.parentId !== undefined
+                      ) {
+                        navigateToFolder(currentFolder.parentId);
+                      }
+                    }}
+                    title="Up one folder (Backspace)"
+                    aria-label="Up one folder"
+                    className="rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-30 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
                   {breadcrumbs.map((crumb, idx) => {
                     const isLast = idx === breadcrumbs.length - 1;
@@ -1034,7 +1190,7 @@ export default function App() {
                         )}
                         <button
                           type="button"
-                          onClick={() => setFolderId(crumb.id)}
+                          onClick={() => navigateToFolder(crumb.id)}
                           className={`rounded px-1.5 py-0.5 text-[13px] whitespace-nowrap transition-colors ${
                             isLast
                               ? 'font-semibold text-zinc-900 dark:text-zinc-100'
@@ -1096,22 +1252,33 @@ export default function App() {
           </div>
         </header>
 
-        {/* Live Scan Progress Strip (when rescanning an already loaded volume) */}
+        {/* Live Scan Progress Strip (non-blocking — files appear & stay usable in real time) */}
         {volume && scanning && scanProgress && (
           <div className="shrink-0 border-b border-blue-200 bg-blue-50 px-4 py-2 text-[12px] text-blue-900 lg:px-6 dark:border-blue-900/50 dark:bg-blue-950/35 dark:text-blue-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                <span className="font-medium capitalize">{scanProgress.phase}</span>
+                <span className="font-semibold whitespace-nowrap">Live scan</span>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span className="truncate font-mono text-[11px] opacity-80">
                   {scanProgress.currentPath}
                 </span>
               </div>
-              <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums shrink-0">
-                <span>{formatCount(scanProgress.filesScanned)} files</span>
-                <span>{formatCount(scanProgress.filesPerSecond)} files/s</span>
-                <span>{scanProgress.percent}%</span>
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="hidden items-center gap-3 font-mono text-[11px] tabular-nums sm:flex">
+                  <span>{formatCount(scanProgress.filesScanned)} files</span>
+                  <span>{formatBytes(scanProgress.bytesScanned)}</span>
+                  <span>{formatCount(scanProgress.filesPerSecond)} files/s</span>
+                  <span>{scanProgress.percent}%</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={stopActiveScan}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-50 whitespace-nowrap dark:border-red-800 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-900/60"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>Stop &amp; Use Results</span>
+                </button>
               </div>
             </div>
             <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-blue-200/70 dark:bg-blue-900/70">
@@ -1182,6 +1349,14 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={stopActiveScan}
+                  className="mt-6 inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3.5 py-1.5 text-[12px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <Square className="h-3 w-3 fill-current text-red-500" />
+                  <span>Stop Scan</span>
+                </button>
               </div>
             )}
 
@@ -1230,16 +1405,59 @@ export default function App() {
               </div>
             )}
 
-            {/* Truncation Notice */}
-            {activeTab !== 'devices' && volume?.scanStats.truncated && (
-              <div className="rounded-md border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                Deep scan stopped at the {formatCount(volume.scanStats.peakNodesInMemory)}-entry safety cap. Drill into or scan a specific subfolder for exact sub-directory totals.
+            {/* Partial / Truncation Notice */}
+            {activeTab !== 'devices' && !scanning && volume?.scanStats.truncated && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                <span>
+                  {volume.scanStats.engineLabel.includes('stopped early')
+                    ? `Scan stopped early at ${formatCount(volume.scanStats.filesScanned)} files (${formatBytes(volume.usedBytes)}). Smart Clean, Duplicates, and Queue are ready to run on these scanned files.`
+                    : `Deep scan stopped at the ${formatCount(volume.scanStats.peakNodesInMemory)}-entry safety cap. Drill into or scan a specific subfolder for exact sub-directory totals.`}
+                </span>
               </div>
             )}
 
             {/* Populated Analyzer View */}
             {volume && activeTab === 'analyzer' && (
               <>
+                {/* Current Directory Location Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-[#13161B]">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="hidden text-[11px] font-medium text-zinc-500 whitespace-nowrap sm:inline dark:text-zinc-400">
+                      Current
+                    </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-zinc-200/80 bg-zinc-50 px-2.5 py-1 dark:border-zinc-800 dark:bg-[#0F1216]">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="truncate font-mono text-[12px] text-zinc-800 dark:text-zinc-100" title={currentFolder?.path ?? volume.mountPath}>
+                        {currentFolder?.path ?? volume.mountPath}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="hidden font-mono text-[11px] text-zinc-500 tabular-nums sm:inline dark:text-zinc-400">
+                      {formatCount(currentFolder?.childrenIds.length ?? 0)} items · {formatBytes(currentFolder?.size ?? 0)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCurrentPath()}
+                      title="Copy current directory path"
+                      className="inline-flex h-7 items-center gap-1.5 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      {copiedPath ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy Path</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
                 {/* Top Metrics + Live Mini Throughput Strip */}
                 <section className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
                   <div className="grid grid-cols-1 divide-y divide-zinc-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-zinc-800">
@@ -1427,10 +1645,7 @@ export default function App() {
                           hoveredNodeId={hoveredNodeId}
                           queuedIds={queuedIds}
                           onHover={setHoveredNodeId}
-                          onOpenFolder={(id) => {
-                            setFolderId(id);
-                            setHoveredNodeId(null);
-                          }}
+                          onOpenFolder={(id) => navigateToFolder(id)}
                           onToggleQueue={handleToggleQueue}
                           height={332}
                         />
@@ -1443,16 +1658,13 @@ export default function App() {
                           hoveredNodeId={hoveredNodeId}
                           queuedIds={queuedIds}
                           onHover={setHoveredNodeId}
-                          onOpenFolder={(id) => {
-                            setFolderId(id);
-                            setHoveredNodeId(null);
-                          }}
+                          onOpenFolder={(id) => navigateToFolder(id)}
                           onStepUp={() => {
                             if (
                               currentFolder?.parentId !== null &&
                               currentFolder?.parentId !== undefined
                             ) {
-                              setFolderId(currentFolder.parentId);
+                              navigateToFolder(currentFolder.parentId);
                             }
                           }}
                           onToggleQueue={handleToggleQueue}
@@ -1470,10 +1682,7 @@ export default function App() {
                       hoveredNodeId={hoveredNodeId}
                       queuedIds={queuedIds}
                       onHover={setHoveredNodeId}
-                      onOpenFolder={(id) => {
-                        setFolderId(id);
-                        setHoveredNodeId(null);
-                      }}
+                      onOpenFolder={(id) => navigateToFolder(id)}
                       onToggleQueue={handleToggleQueue}
                       height={410}
                     />
@@ -1489,16 +1698,13 @@ export default function App() {
                           hoveredNodeId={hoveredNodeId}
                           queuedIds={queuedIds}
                           onHover={setHoveredNodeId}
-                          onOpenFolder={(id) => {
-                            setFolderId(id);
-                            setHoveredNodeId(null);
-                          }}
+                          onOpenFolder={(id) => navigateToFolder(id)}
                           onStepUp={() => {
                             if (
                               currentFolder?.parentId !== null &&
                               currentFolder?.parentId !== undefined
                             ) {
-                              setFolderId(currentFolder.parentId);
+                              navigateToFolder(currentFolder.parentId);
                             }
                           }}
                           onToggleQueue={handleToggleQueue}
@@ -1546,10 +1752,7 @@ export default function App() {
                     hoveredNodeId={hoveredNodeId}
                     queuedIds={queuedIds}
                     onHover={setHoveredNodeId}
-                    onOpenFolder={(id) => {
-                      setFolderId(id);
-                      setHoveredNodeId(null);
-                    }}
+                    onOpenFolder={(id) => navigateToFolder(id)}
                     onToggleQueue={handleToggleQueue}
                     onBatchQueue={handleBatchQueue}
                     onBatchUnqueue={handleBatchUnqueue}

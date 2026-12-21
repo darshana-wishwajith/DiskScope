@@ -276,30 +276,180 @@ export async function runDeviceBenchmark(
   return parseJsonResponse<BenchmarkResult>(res, '/api/benchmark');
 }
 
+export interface LiveScanOptions {
+  onBatch?: (partialVolume: ScanVolume) => void;
+  stopSignal?: AbortSignal;
+}
+
+interface StreamMeta {
+  id: string;
+  label: string;
+  mountPath: string;
+  os: OperatingSystem;
+  driveType?: DriveType;
+  fileSystem: string;
+  totalCapacityBytes: number;
+  rootNode?: ArenaNodeInput;
+}
+
 export function scanLiveServerPath(
   targetPath: string,
   onProgress?: (progress: ScanProgress) => void,
   signal?: AbortSignal,
+  options?: LiveScanOptions,
 ): Promise<ScanVolume> {
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({ path: targetPath });
     const source = new EventSource(apiUrl(`/api/scan/stream?${params.toString()}`));
 
+    const onBatch = options?.onBatch;
+    const stopSignal = options?.stopSignal;
+
+    let meta: StreamMeta | null = null;
+    const accumulatedNodes: ArenaNodeInput[] = [];
+    let lastProgress: ScanProgress | null = null;
+    let hasEmittedLive = false;
+    let lastSnapshotTime = 0;
+    let startedAt = performance.now();
+    let settled = false;
+
+    const buildVolumeSnapshot = (
+      overrideMeta?: {
+        usedBytes?: number;
+        durationMs?: number;
+        filesScanned?: number;
+        foldersScanned?: number;
+        filesPerSecond?: number;
+        truncated?: boolean;
+      },
+      stoppedEarly = false,
+    ): ScanVolume | null => {
+      if (!meta || accumulatedNodes.length === 0) return null;
+      const { nodes, nodeIds, rootId } = buildArenaNodes(accumulatedNodes, meta.os);
+      const usedBytes = nodes.get(rootId)?.size ?? overrideMeta?.usedBytes ?? lastProgress?.bytesScanned ?? 0;
+      const elapsedMs = Math.max(1, overrideMeta?.durationMs ?? lastProgress?.elapsedMs ?? (performance.now() - startedAt));
+      const filesScanned =
+        overrideMeta?.filesScanned ??
+        lastProgress?.filesScanned ??
+        accumulatedNodes.reduce((acc, n) => acc + (n.isDir ? 0 : 1), 0);
+      const foldersScanned =
+        overrideMeta?.foldersScanned ??
+        lastProgress?.foldersScanned ??
+        accumulatedNodes.reduce((acc, n) => acc + (n.isDir ? 1 : 0), 0);
+      const filesPerSecond =
+        overrideMeta?.filesPerSecond ??
+        lastProgress?.filesPerSecond ??
+        Math.round((filesScanned / elapsedMs) * 1000);
+
+      return {
+        id: meta.id,
+        label: meta.label,
+        mountPath: meta.mountPath,
+        os: meta.os,
+        driveType: meta.driveType ?? 'virtual',
+        fileSystem: meta.fileSystem,
+        totalCapacityBytes: meta.totalCapacityBytes || Math.max(usedBytes, 1),
+        usedBytes,
+        rootId,
+        scanSource: 'server-live',
+        scannedAt: Date.now(),
+        scanStats: {
+          durationMs: elapsedMs,
+          filesScanned,
+          foldersScanned,
+          bytesScanned: usedBytes,
+          filesPerSecond,
+          peakNodesInMemory: nodeIds.length,
+          engineLabel: stoppedEarly
+            ? 'Live Filesystem Stream (stopped early)'
+            : 'Live Filesystem Stream',
+          truncated: Boolean(overrideMeta?.truncated || stoppedEarly),
+        },
+        nodes,
+        nodeIds,
+      };
+    };
+
     const cleanup = () => {
       source.close();
       signal?.removeEventListener('abort', onAbort);
+      stopSignal?.removeEventListener('abort', onStop);
     };
 
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(new DOMException('Scan aborted', 'AbortError'));
     };
 
+    const onStop = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const partial = buildVolumeSnapshot({ truncated: true }, true);
+      if (partial) {
+        resolve(partial);
+      } else {
+        reject(new DOMException('Scan stopped before any files were read', 'AbortError'));
+      }
+    };
+
     signal?.addEventListener('abort', onAbort);
+    stopSignal?.addEventListener('abort', onStop);
+
+    source.addEventListener('meta', (event) => {
+      if (settled) return;
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as StreamMeta;
+        meta = data;
+        startedAt = performance.now();
+        if (data.rootNode) {
+          accumulatedNodes.push(data.rootNode);
+        }
+      } catch {
+        // Ignore malformed meta packet
+      }
+    });
+
+    source.addEventListener('batch', (event) => {
+      if (settled) return;
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as {
+          nodes: ArenaNodeInput[];
+          stats?: ScanProgress;
+        };
+        if (Array.isArray(payload.nodes) && payload.nodes.length > 0) {
+          for (let i = 0; i < payload.nodes.length; i++) {
+            accumulatedNodes.push(payload.nodes[i]);
+          }
+        }
+        if (payload.stats) {
+          lastProgress = payload.stats;
+          onProgress?.(payload.stats);
+        }
+
+        if (onBatch && meta && accumulatedNodes.length > 1) {
+          const now = performance.now();
+          if (!hasEmittedLive || now - lastSnapshotTime >= 450) {
+            const snapshot = buildVolumeSnapshot(undefined, false);
+            if (snapshot) {
+              hasEmittedLive = true;
+              lastSnapshotTime = now;
+              onBatch(snapshot);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed batch packet
+      }
+    });
 
     source.addEventListener('progress', (event) => {
+      if (settled) return;
       try {
         const data = JSON.parse((event as MessageEvent).data) as ScanProgress;
+        lastProgress = data;
         onProgress?.(data);
       } catch {
         // Ignore malformed progress packet
@@ -307,17 +457,12 @@ export function scanLiveServerPath(
     });
 
     source.addEventListener('complete', (event) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       try {
         const payload = JSON.parse((event as MessageEvent).data) as {
-          meta: {
-            id: string;
-            label: string;
-            mountPath: string;
-            os: OperatingSystem;
-            driveType?: DriveType;
-            fileSystem: string;
-            totalCapacityBytes: number;
+          meta: StreamMeta & {
             usedBytes: number;
             durationMs: number;
             filesScanned: number;
@@ -325,43 +470,34 @@ export function scanLiveServerPath(
             filesPerSecond: number;
             truncated: boolean;
           };
-          nodes: ArenaNodeInput[];
+          nodes?: ArenaNodeInput[];
         };
 
-        const { nodes, nodeIds, rootId } = buildArenaNodes(payload.nodes, payload.meta.os);
-        const usedBytes = nodes.get(rootId)?.size ?? payload.meta.usedBytes;
+        // Backwards compatible: handle older servers that send nodes[] only in complete
+        if (Array.isArray(payload.nodes) && payload.nodes.length > 0 && accumulatedNodes.length <= 1) {
+          meta = payload.meta;
+          accumulatedNodes.length = 0;
+          for (let i = 0; i < payload.nodes.length; i++) {
+            accumulatedNodes.push(payload.nodes[i]);
+          }
+        } else {
+          meta = { ...(meta ?? {}), ...payload.meta };
+        }
 
-        resolve({
-          id: payload.meta.id,
-          label: payload.meta.label,
-          mountPath: payload.meta.mountPath,
-          os: payload.meta.os,
-          driveType: payload.meta.driveType ?? 'virtual',
-          fileSystem: payload.meta.fileSystem,
-          totalCapacityBytes: payload.meta.totalCapacityBytes,
-          usedBytes,
-          rootId,
-          scanSource: 'server-live',
-          scannedAt: Date.now(),
-          scanStats: {
-            durationMs: payload.meta.durationMs,
-            filesScanned: payload.meta.filesScanned,
-            foldersScanned: payload.meta.foldersScanned,
-            bytesScanned: usedBytes,
-            filesPerSecond: payload.meta.filesPerSecond,
-            peakNodesInMemory: nodeIds.length,
-            engineLabel: 'Live Filesystem Stream',
-            truncated: payload.meta.truncated,
-          },
-          nodes,
-          nodeIds,
-        });
+        const finalVolume = buildVolumeSnapshot(payload.meta, false);
+        if (!finalVolume) {
+          reject(new Error('Scan completed without returning any directory nodes.'));
+          return;
+        }
+        resolve(finalVolume);
       } catch (err) {
         reject(err);
       }
     });
 
     source.addEventListener('error', (event) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       const data = (event as MessageEvent)?.data;
       if (data) {
@@ -372,6 +508,12 @@ export function scanLiveServerPath(
         } catch {
           // Fall through
         }
+      }
+      // If we already streamed real files before disconnect, preserve them rather than wiping view
+      const partial = buildVolumeSnapshot({ truncated: true }, true);
+      if (partial && partial.scanStats.filesScanned > 0) {
+        resolve(partial);
+        return;
       }
       reject(new Error('Connection lost during live filesystem scan.'));
     });

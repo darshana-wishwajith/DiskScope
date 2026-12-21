@@ -22,6 +22,7 @@ import type {
 import { formatBytes, formatCount, formatPercent } from '../engine/format';
 import { runDeviceBenchmark } from '../engine/liveScanner';
 import { TemperatureChart, ThroughputChart, type ThroughputPoint } from './TelemetryCharts';
+import { SpeedMeter } from './SpeedMeter';
 
 interface DevicesViewProps {
   devicesData: DevicesResponse | null;
@@ -436,20 +437,17 @@ export function DevicesView({
                     </div>
                   </div>
 
-                  {/* Measured Benchmark Result Strip */}
-                  {bench && (
-                    <div className="border-t border-zinc-100 bg-zinc-50/70 px-14 py-2 font-mono text-[11px] text-zinc-700 dark:border-zinc-800/70 dark:bg-zinc-900/50 dark:text-zinc-300 tabular-nums">
-                      Measured 16 MiB sequential on {bench.targetPath}:{' '}
-                      <strong className="text-blue-700 dark:text-blue-400">
-                        Read {formatBytes(bench.readBytesPerSec)}/s
-                      </strong>
-                      {' · '}
-                      <strong className="text-amber-700 dark:text-amber-400">
-                        Write {formatBytes(bench.writeBytesPerSec)}/s
-                      </strong>
-                      {' · '}
-                      {bench.elapsedMs} ms
-                    </div>
+                  {/* Visual Speed Meter Gauge (live sweep while testing + settled real result) */}
+                  {(isBenching || bench) && (
+                    <SpeedMeter
+                      result={bench ?? null}
+                      testing={isBenching}
+                      label={
+                        dev.logicalDrives.find((l) => !l.isReadOnly)?.mountPath ??
+                        dev.logicalDrives[0]?.mountPath ??
+                        dev.name
+                      }
+                    />
                   )}
 
                   {/* Nested Logical Drives Dropdown */}

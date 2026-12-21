@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -37,5 +37,28 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "build": {
+    "appId": "com.diskscope.app",
+    "productName": "DiskScope",
+    "files": [
+      "dist/**/*",
+      "dist-server/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "dist-server/**/*"
+    ],
+    "win": {
+      "icon": "electron/icon.ico",
+      "target": "nsis"
+    },
+    "mac": {
+      "icon": "electron/icon.png"
+    },
+    "linux": {
+      "icon": "electron/icon.png"
+    }
   }
 }

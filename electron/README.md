@@ -17,19 +17,13 @@ The Electron wrapper (`electron/main.cjs`) embeds DiskScope's local Express engi
    npm run electron:start
    ```
    > For full Windows SMART temperature, wear %, and power-on hours, run your terminal (or packaged app) as **Administrator**.
+   > If you previously copied an older Electron wrapper showing `electron-native` or *"Hardware telemetry is unavailable in Electron desktop mode"*, replace your entire `electron/` folder with the files here and rebuild with `npm run build:electron`.
 
 ## Package as a Windows Installer (`.exe`)
 
-Add a `build` block to `package.json`:
-```json
-"build": {
-  "appId": "com.diskscope.app",
-  "productName": "DiskScope",
-  "files": ["dist/**/*", "dist-server/**/*", "electron/**/*", "package.json"],
-  "win": { "target": "nsis" }
-}
-```
-Then run:
+`package.json` is already configured with version `1.1.0`, custom DiskScope icons (`electron/icon.ico` and `electron/icon.png`), `asarUnpack` for `dist-server/**/*`, and the `electron-builder` `build` block.
+
+Run:
 ```bash
 npm run build:electron && npx electron-builder
 ```
