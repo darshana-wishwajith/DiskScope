@@ -8,6 +8,7 @@ import type {
   OperatingSystem,
   ScanProgress,
   ScanVolume,
+  StorageDeviceInfo,
   TelemetryPacket,
 } from './types';
 
@@ -72,6 +73,25 @@ interface LegacyDrivesResponse {
     freeBytes: number;
     kind: 'directory' | 'mount';
   }>;
+}
+
+interface DiskScopeNativeWindow {
+  diskscopeNative?: {
+    listDrives: () => Promise<Array<{ mount: string; label: string; totalBytes: number; freeBytes: number }>>;
+    startScan: (rootPath: string) => Promise<{ filesScanned: number; nodes: ArenaNodeInput[] }>;
+    onScanProgress: (cb: (p: { filesScanned: number; currentPath: string }) => void) => () => void;
+    moveToTrash: (paths: string[]) => Promise<{ trashed: string[]; blocked: string[] }>;
+  };
+}
+
+function calcNativePercent(used: number, total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(100, (used / total) * 100));
+}
+
+function getNativeApi(): DiskScopeNativeWindow['diskscopeNative'] | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as DiskScopeNativeWindow).diskscopeNative ?? null;
 }
 
 function adaptLegacyDrivesResponse(legacy: LegacyDrivesResponse): DevicesResponse {
@@ -189,6 +209,80 @@ export async function fetchStorageDevices(
   forceRefresh = false,
   signal?: AbortSignal,
 ): Promise<DevicesResponse> {
+  const native = getNativeApi();
+  if (native) {
+    const drives = await native.listDrives();
+    const logicalDrives = drives.map((drive, index) => {
+      const usedBytes = Math.max(0, drive.totalBytes - drive.freeBytes);
+      return {
+        id: `native-drive:${drive.mount}`,
+        label: drive.label,
+        devicePath: drive.mount,
+        mountPath: drive.mount,
+        fileSystem: drive.mount.includes('\\') ? 'NTFS/Windows' : 'Filesystem',
+        totalCapacityBytes: drive.totalBytes,
+        usedBytes,
+        freeBytes: drive.freeBytes,
+        allocatedPercent: calcNativePercent(usedBytes, drive.totalBytes),
+        isSystem: index === 0,
+        isReadOnly: false,
+      };
+    });
+    const primary = logicalDrives[0];
+    const devices: StorageDeviceInfo[] = primary
+      ? logicalDrives.map((drive, index) => ({
+          id: `native-device:${index}:${drive.mountPath}`,
+          name: drive.label,
+          model: 'Logical drive',
+          devicePath: drive.devicePath,
+          kind: 'virtual' as const,
+          busType: drive.fileSystem,
+          isExternal: false,
+          isVirtual: true,
+          serial: null,
+          totalCapacityBytes: drive.totalCapacityBytes,
+          usedBytes: drive.usedBytes,
+          freeBytes: drive.freeBytes,
+          allocatedPercent: drive.allocatedPercent,
+          health: {
+            status: 'unavailable' as const,
+            source: 'none' as const,
+            summary: 'Hardware SMART data is unavailable in Electron desktop mode.',
+            temperatureC: null,
+            wearPercent: null,
+            powerOnHours: null,
+            powerCycles: null,
+            reallocatedSectors: null,
+            uncorrectableErrors: null,
+            mediaErrors: null,
+            hostReadsBytes: null,
+            hostWritesBytes: null,
+            firmware: null,
+          },
+          logicalDrives: [drive],
+        }))
+      : [];
+    const quickDirs = drives.map((drive, index) => ({
+      id: `native-root:${index}:${drive.mount}`,
+      label: drive.label,
+      mountPath: drive.mount,
+      fileSystem: drive.mount.includes('\\') ? 'NTFS/Windows' : 'Filesystem',
+      totalCapacityBytes: drive.totalBytes,
+      usedBytes: Math.max(0, drive.totalBytes - drive.freeBytes),
+      freeBytes: drive.freeBytes,
+    }));
+    return {
+      os: drives.some((d) => d.mount.includes('\\')) ? 'windows' : 'linux',
+      hostname: 'This PC',
+      kernel: 'electron-native',
+      defaultPath: drives[0]?.mount ?? '',
+      virtualized: true,
+      sensorNote: 'Hardware telemetry is unavailable in Electron desktop mode.',
+      devices,
+      quickDirs,
+      scannedAt: Date.now(),
+    };
+  }
   const url = forceRefresh ? '/api/devices?refresh=1' : '/api/devices';
   const res = await fetch(url, {
     signal,
@@ -224,6 +318,7 @@ export function subscribeTelemetry(
   onPacket: (packet: TelemetryPacket) => void,
   onError?: () => void,
 ): () => void {
+  if (getNativeApi()) return () => {};
   const source = new EventSource('/api/telemetry/stream');
   source.addEventListener('telemetry', (event) => {
     try {
@@ -257,6 +352,70 @@ export function scanLiveServerPath(
   onProgress?: (progress: ScanProgress) => void,
   signal?: AbortSignal,
 ): Promise<ScanVolume> {
+  const native = getNativeApi();
+  if (native) {
+    return new Promise((resolve, reject) => {
+      let unsubscribed = () => {};
+      if (!signal?.aborted) {
+        unsubscribed = native.onScanProgress((p) => {
+          onProgress?.({
+            phase: 'enumerating',
+            percent: 50,
+            filesScanned: p.filesScanned,
+            foldersScanned: 1,
+            bytesScanned: 0,
+            filesPerSecond: 0,
+            currentPath: p.currentPath,
+            elapsedMs: 0,
+          });
+        });
+      }
+      const onAbort = () => {
+        unsubscribed();
+        reject(new DOMException('Scan aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      native.startScan(targetPath).then((result) => {
+        signal?.removeEventListener('abort', onAbort);
+        unsubscribed();
+        if (signal?.aborted) return;
+        const start = performance.now();
+        const os: OperatingSystem = targetPath.includes('\\') ? 'windows' : 'linux';
+        const { nodes, nodeIds, rootId } = buildArenaNodes(result.nodes, os);
+        const usedBytes = nodes.get(rootId)?.size ?? 0;
+        const durationMs = Math.max(1, performance.now() - start);
+        resolve({
+          id: `native-${Date.now()}`,
+          label: targetPath,
+          mountPath: targetPath,
+          os,
+          driveType: 'virtual',
+          fileSystem: 'Local Filesystem',
+          totalCapacityBytes: Math.max(usedBytes, 1),
+          usedBytes,
+          rootId,
+          scanSource: 'server-live',
+          scannedAt: Date.now(),
+          scanStats: {
+            durationMs,
+            filesScanned: result.filesScanned,
+            foldersScanned: nodeIds.length - result.filesScanned,
+            bytesScanned: usedBytes,
+            filesPerSecond: Math.round((result.filesScanned / durationMs) * 1000),
+            peakNodesInMemory: nodeIds.length,
+            engineLabel: 'Electron Native Worker',
+            truncated: false,
+          },
+          nodes,
+          nodeIds,
+        });
+      }).catch((err) => {
+        signal?.removeEventListener('abort', onAbort);
+        unsubscribed();
+        reject(err);
+      });
+    });
+  }
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({ path: targetPath });
     const source = new EventSource(`/api/scan/stream?${params.toString()}`);
@@ -382,6 +541,24 @@ export async function executeServerCleanup(
   blocked: Array<{ path: string; reason: string }>;
   errors: Array<{ path: string; message: string }>;
 }> {
+  const native = getNativeApi();
+  if (native) {
+    if (mode === 'permanent') {
+      return {
+        entryId: null,
+        removed: [],
+        blocked: [],
+        errors: [{ path: targets.join(', '), message: 'Permanent deletion is not supported in Electron mode. Use Trash.' }],
+      };
+    }
+    const result = await native.moveToTrash(targets);
+    return {
+      entryId: null,
+      removed: result.trashed,
+      blocked: result.blocked.map((path) => ({ path, reason: 'Protected system path' })),
+      errors: [],
+    };
+  }
   const res = await fetch('/api/cleanup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

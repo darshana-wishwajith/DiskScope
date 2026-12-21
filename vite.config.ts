@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: "./", // Required so dist/assets resolve inside packaged Electron apps
     plugins: [
       react(),
       tailwindcss(),

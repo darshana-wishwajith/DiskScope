@@ -1,5 +1,5 @@
-import type { OperatingSystem } from './types';
-import { normalizePathSlashes } from './format';
+import type { OperatingSystem } from './types.js';
+import { normalizePathSlashes } from './format.js';
 
 export interface GuardrailRule {
   id: string;

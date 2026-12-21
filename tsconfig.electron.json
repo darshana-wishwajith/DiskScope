@@ -1,0 +1,13 @@
+{
+ "compilerOptions": {
+ "target": "ES2022",
+ "module": "Node16",
+ "moduleResolution": "node16",
+ "outDir": "dist-electron",
+ "rootDir": ".",
+ "esModuleInterop": true,
+ "strict": true,
+ "skipLibCheck": true
+ },
+ "include": ["electron/**/*.ts", "electron/**/*.cts", "src/engine/guardrails.ts", "src/engine/format.ts", "src/engine/types.ts"]
+}
