@@ -80,6 +80,188 @@ export function buildArenaNodes(
 }
 
 /**
+ * Incremental arena builder for live streaming scans.
+ * Classifies and links each incoming node exactly once and propagates
+ * byte/count deltas up the ancestor chain in O(depth), avoiding O(N^2)
+ * full-tree rebuilds and excessive garbage collection during large scans.
+ */
+export class IncrementalArenaBuilder {
+  private readonly os: OperatingSystem;
+  private readonly nodes = new Map<number, ArenaNode>();
+  private readonly nodeIds: number[] = [];
+  private readonly orphans = new Map<number, number[]>();
+  private readonly dirtyDirs = new Set<number>();
+  private rootId = 0;
+  private hasRoot = false;
+
+  constructor(os: OperatingSystem) {
+    this.os = os;
+  }
+
+  get size(): number {
+    return this.nodeIds.length;
+  }
+
+  addNodes(inputs: ArenaNodeInput[]): void {
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (this.nodes.has(inp.id)) continue;
+
+      const cls = classifyNode(inp.path, inp.name, inp.isDir, this.os);
+      const fileSize = inp.isDir ? 0 : Math.max(0, inp.size);
+      const node: ArenaNode = {
+        id: inp.id,
+        parentId: inp.parentId,
+        name: inp.name,
+        path: inp.path,
+        isDir: inp.isDir,
+        size: fileSize,
+        selfSize: fileSize,
+        fileCount: inp.isDir ? 0 : 1,
+        dirCount: 0,
+        lastModified: inp.lastModified,
+        extension: inp.isDir ? '' : extractExtension(inp.name),
+        category: cls.category,
+        junkKind: cls.junkKind,
+        safety: cls.safety,
+        isProtected: cls.isProtected,
+        protectedReason: cls.protectedReason,
+        protectedRuleId: cls.protectedRuleId,
+        childrenIds: [],
+        contentKey: inp.contentKey,
+        fileHandle: inp.fileHandle,
+      };
+
+      this.nodes.set(inp.id, node);
+      this.nodeIds.push(inp.id);
+
+      if (inp.parentId === null) {
+        this.rootId = inp.id;
+        this.hasRoot = true;
+      } else {
+        const parent = this.nodes.get(inp.parentId);
+        if (parent) {
+          parent.childrenIds.push(inp.id);
+          this.dirtyDirs.add(parent.id);
+          this.propagateDelta(parent, fileSize, inp.isDir ? 0 : 1, inp.isDir ? 1 : 0, inp.lastModified);
+        } else {
+          let list = this.orphans.get(inp.parentId);
+          if (!list) {
+            list = [];
+            this.orphans.set(inp.parentId, list);
+          }
+          list.push(inp.id);
+        }
+      }
+
+      // Attach any previously arrived orphan children now that this parent exists
+      if (inp.isDir) {
+        const pendingChildren = this.orphans.get(inp.id);
+        if (pendingChildren) {
+          this.orphans.delete(inp.id);
+          for (let j = 0; j < pendingChildren.length; j++) {
+            const child = this.nodes.get(pendingChildren[j]);
+            if (!child) continue;
+            node.childrenIds.push(child.id);
+            this.dirtyDirs.add(node.id);
+            const dSize = child.size;
+            const dFiles = child.fileCount;
+            const dDirs = child.isDir ? 1 + child.dirCount : 0;
+            this.propagateDelta(node, dSize, dFiles, dDirs, child.lastModified);
+          }
+        }
+      }
+    }
+  }
+
+  private propagateDelta(
+    startParent: ArenaNode,
+    deltaBytes: number,
+    deltaFiles: number,
+    deltaDirs: number,
+    mtime: number,
+  ): void {
+    let curr: ArenaNode | undefined = startParent;
+    let guard = 0;
+    while (curr && guard++ < 512) {
+      curr.size += deltaBytes;
+      curr.fileCount += deltaFiles;
+      curr.dirCount += deltaDirs;
+      if (mtime > curr.lastModified) curr.lastModified = mtime;
+      this.dirtyDirs.add(curr.id);
+      curr = curr.parentId !== null ? this.nodes.get(curr.parentId) : undefined;
+    }
+  }
+
+  private flushDirtyDirs(): void {
+    if (this.dirtyDirs.size === 0) return;
+
+    // Update dominant category bottom-up (only across dirty directories)
+    const dirtyList = Array.from(this.dirtyDirs);
+    this.dirtyDirs.clear();
+
+    for (let i = dirtyList.length - 1; i >= 0; i--) {
+      const node = this.nodes.get(dirtyList[i]);
+      if (!node || !node.isDir) continue;
+
+      if (!node.isProtected && node.junkKind === null && node.childrenIds.length > 0) {
+        const catBytes = new Map<FileCategory, number>();
+        for (let j = 0; j < node.childrenIds.length; j++) {
+          const child = this.nodes.get(node.childrenIds[j]);
+          if (!child) continue;
+          catBytes.set(child.category, (catBytes.get(child.category) ?? 0) + child.size);
+        }
+        let dominant: FileCategory = 'other';
+        let maxBytes = -1;
+        for (const [cat, bytes] of catBytes.entries()) {
+          if (bytes > maxBytes) {
+            maxBytes = bytes;
+            dominant = cat;
+          }
+        }
+        node.category = dominant;
+      }
+
+      if (node.childrenIds.length > 1) {
+        node.childrenIds.sort((a, b) => {
+          const na = this.nodes.get(a);
+          const nb = this.nodes.get(b);
+          return (nb?.size ?? 0) - (na?.size ?? 0);
+        });
+      }
+    }
+  }
+
+  /**
+   * Returns a lightweight snapshot sharing unchanged ArenaNode references.
+   * Safe for throttled React updates during streaming scans.
+   */
+  toSnapshot(): { nodes: Map<number, ArenaNode>; nodeIds: number[]; rootId: number } {
+    this.flushDirtyDirs();
+    return {
+      nodes: new Map(this.nodes),
+      nodeIds: this.nodeIds.slice(),
+      rootId: this.hasRoot ? this.rootId : 0,
+    };
+  }
+
+  /**
+   * Produces the finalized arena with guaranteed accurate post-order rollups.
+   */
+  finalize(): { nodes: Map<number, ArenaNode>; nodeIds: number[]; rootId: number } {
+    this.dirtyDirs.clear();
+    this.orphans.clear();
+    const resolvedRoot = this.hasRoot ? this.rootId : 0;
+    recomputeTreeRollups(this.nodes, resolvedRoot);
+    return {
+      nodes: this.nodes,
+      nodeIds: this.nodeIds,
+      rootId: resolvedRoot,
+    };
+  }
+}
+
+/**
  * Iterative post-order traversal recalculating directory totals, file counts,
  * dir counts, latest modified timestamp, and dominant category by bytes.
  */

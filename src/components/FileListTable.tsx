@@ -13,6 +13,7 @@ import {
   Lock,
   Minus,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import {
   CATEGORY_META,
@@ -51,6 +52,7 @@ interface FileListTableProps {
   onBatchUnqueue: (ids: number[]) => void;
   onOpenDrawer: () => void;
   onResetFilters: () => void;
+  onInspectNode?: (node: ArenaNode) => void;
 }
 
 export function FileListTable({
@@ -67,6 +69,7 @@ export function FileListTable({
   onBatchUnqueue,
   onOpenDrawer,
   onResetFilters,
+  onInspectNode,
 }: FileListTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>('size');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -354,26 +357,39 @@ export function FileListTable({
           {formatRelativeAge(node.lastModified)}
         </td>
         <td className="whitespace-nowrap py-2 pl-3 pr-4 text-right">
-          {node.isProtected ? (
-            <span
-              title={node.protectedReason ?? 'Protected system path'}
-              className="text-[11px] font-medium text-red-700 dark:text-red-400"
-            >
-              Locked
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={(e) => handleRowSelectClick(node, index, list, e.shiftKey)}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                isQueued
-                  ? 'bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
-                  : 'border border-zinc-200 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
-              }`}
-            >
-              {isQueued ? 'Queued' : 'Queue'}
-            </button>
-          )}
+          <div className="inline-flex items-center justify-end gap-1.5">
+            {onInspectNode && (
+              <button
+                type="button"
+                onClick={() => onInspectNode(node)}
+                title="Inspect purpose, dependencies & deletion impact"
+                aria-label={`Inspect ${node.name}`}
+                className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:text-zinc-500 dark:hover:bg-blue-950/40 dark:hover:text-blue-400"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {node.isProtected ? (
+              <span
+                title={node.protectedReason ?? 'Protected system path'}
+                className="text-[11px] font-medium text-red-700 dark:text-red-400"
+              >
+                Locked
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => handleRowSelectClick(node, index, list, e.shiftKey)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isQueued
+                    ? 'bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600'
+                    : 'border border-zinc-200 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {isQueued ? 'Queued' : 'Queue'}
+              </button>
+            )}
+          </div>
         </td>
       </tr>
     );

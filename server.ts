@@ -6,16 +6,24 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
+import { GoogleGenAI } from '@google/genai';
 import { checkProtectedPath } from './src/engine/guardrails.ts';
+import { assessDeletionSafety } from './src/engine/safetyEngine.ts';
+import { analyzeFileOffline } from './src/engine/offlineAnalyzer.ts';
 import type {
+  AiConnectionTestResult,
+  AiMode,
+  AppSettings,
   BenchmarkResult,
   CleanupEngine,
   DevicesResponse,
   DriveType,
+  FileAnalysisSummary,
   HealthStatus,
   LogicalDriveInfo,
   OperatingSystem,
   QuickDirectoryInfo,
+  SafetyAssessment,
   SmartHealthInfo,
   StorageDeviceInfo,
   TelemetryDeviceSample,
@@ -28,6 +36,290 @@ const HOST = '0.0.0.0';
 const PARTIAL_CHUNK_BYTES = 64 * 1024;
 const VIRTUAL_LINUX_MOUNTS = new Set(['/proc', '/sys', '/dev', '/run']);
 const TRASH_ROOT = path.join(os.tmpdir(), 'diskscope-session-trash');
+const AI_MODEL = 'gemini-helium';
+const SETTINGS_DIR = path.join(os.homedir(), '.diskscope');
+const SETTINGS_FILE = path.join(SETTINGS_DIR, 'settings.json');
+
+interface PersistedSettings {
+  aiMode: AiMode;
+  savedApiKey: string;
+  safetyStrictMode: boolean;
+  blockHighRiskByDefault: boolean;
+  lastTestedOk: boolean | null;
+  lastTestedAt: number | null;
+}
+
+const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
+  aiMode: 'auto',
+  savedApiKey: '',
+  safetyStrictMode: true,
+  blockHighRiskByDefault: true,
+  lastTestedOk: null,
+  lastTestedAt: null,
+};
+
+let cachedSettings: PersistedSettings | null = null;
+const analysisCache = new Map<string, { value: FileAnalysisSummary; expiresAt: number }>();
+
+function loadPersistedSettings(): PersistedSettings {
+  if (cachedSettings) return cachedSettings;
+  try {
+    const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    const mode = parsed.aiMode === 'ai' || parsed.aiMode === 'offline' || parsed.aiMode === 'auto'
+      ? parsed.aiMode
+      : 'auto';
+    cachedSettings = {
+      aiMode: mode,
+      savedApiKey: typeof parsed.savedApiKey === 'string' ? parsed.savedApiKey.trim() : '',
+      safetyStrictMode: typeof parsed.safetyStrictMode === 'boolean' ? parsed.safetyStrictMode : true,
+      blockHighRiskByDefault:
+        typeof parsed.blockHighRiskByDefault === 'boolean' ? parsed.blockHighRiskByDefault : true,
+      lastTestedOk: typeof parsed.lastTestedOk === 'boolean' ? parsed.lastTestedOk : null,
+      lastTestedAt: typeof parsed.lastTestedAt === 'number' ? parsed.lastTestedAt : null,
+    };
+    return cachedSettings;
+  } catch {
+    cachedSettings = { ...DEFAULT_PERSISTED_SETTINGS };
+    return cachedSettings;
+  }
+}
+
+async function savePersistedSettings(next: PersistedSettings): Promise<void> {
+  cachedSettings = next;
+  await fsp.mkdir(SETTINGS_DIR, { recursive: true, mode: 0o700 });
+  await fsp.writeFile(SETTINGS_FILE, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    await fsp.chmod(SETTINGS_FILE, 0o600);
+  } catch {
+    // Windows ACLs handle user-profile isolation
+  }
+}
+
+function resolveApiKey(settings: PersistedSettings): { key: string; source: 'saved' | 'env' | 'none' } {
+  if (settings.savedApiKey && settings.savedApiKey.trim().length > 0) {
+    return { key: settings.savedApiKey.trim(), source: 'saved' };
+  }
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (envKey && envKey !== 'MY_GEMINI_API_KEY') {
+    return { key: envKey, source: 'env' };
+  }
+  return { key: '', source: 'none' };
+}
+
+function maskKey(key: string): string | null {
+  if (!key) return null;
+  if (key.length <= 6) return '••••••';
+  return `••••${key.slice(-4)}`;
+}
+
+function toPublicSettings(settings: PersistedSettings): AppSettings {
+  const { key, source } = resolveApiKey(settings);
+  return {
+    aiMode: settings.aiMode,
+    hasApiKey: source !== 'none',
+    keySource: source,
+    maskedKey: maskKey(key),
+    lastTestedOk: settings.lastTestedOk,
+    lastTestedAt: settings.lastTestedAt,
+    safetyStrictMode: settings.safetyStrictMode,
+    blockHighRiskByDefault: settings.blockHighRiskByDefault,
+    model: AI_MODEL,
+  };
+}
+
+function formatAiError(err: unknown): string {
+  const msg = (err as Error)?.message || String(err);
+  if (/API_KEY_INVALID|invalid.*api.?key|API key not valid/i.test(msg)) {
+    return 'Invalid API key. Check your key in Settings.';
+  }
+  if (/PERMISSION_DENIED|403/i.test(msg)) {
+    return 'API key permission denied. Verify the key is active in Settings.';
+  }
+  if (/RESOURCE_EXHAUSTED|429|quota/i.test(msg)) {
+    return 'AI quota or rate limit reached. Try again shortly or use Offline mode.';
+  }
+  if (/timeout|timed out|abort/i.test(msg)) {
+    return 'AI request timed out. Check your internet connection.';
+  }
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|fetch failed|network/i.test(msg)) {
+    return 'No internet connection or AI service unreachable.';
+  }
+  return msg.slice(0, 180) || 'AI analysis failed.';
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function readContextSafely(targetPath: string, isDir: boolean): Promise<{
+  siblings: string[];
+  childrenSample: string[];
+  symlinkTargetProtected: boolean;
+  symlinkTarget?: string;
+}> {
+  const hostOs = getHostOS();
+  let siblings: string[] = [];
+  let childrenSample: string[] = [];
+  let symlinkTargetProtected = false;
+  let symlinkTarget: string | undefined;
+
+  try {
+    const resolved = path.resolve(targetPath);
+    const st = await fsp.lstat(resolved);
+    if (st.isSymbolicLink()) {
+      const real = await fsp.realpath(resolved).catch(() => fsp.readlink(resolved));
+      symlinkTarget = String(real);
+      const linkGuard = checkProtectedPath(symlinkTarget, hostOs);
+      if (linkGuard.isProtected) {
+        symlinkTargetProtected = true;
+      }
+    }
+
+    const parent = path.dirname(resolved);
+    const parentEntries = await fsp.readdir(parent).catch(() => [] as string[]);
+    const selfName = path.basename(resolved);
+    siblings = parentEntries.filter((n) => n !== selfName).slice(0, 32);
+
+    if (isDir || st.isDirectory()) {
+      const childEntries = await fsp.readdir(resolved).catch(() => [] as string[]);
+      childrenSample = childEntries.slice(0, 24);
+    }
+  } catch {
+    // Target may only exist in browser-scanned tree or be inaccessible
+  }
+
+  return { siblings, childrenSample, symlinkTargetProtected, symlinkTarget };
+}
+
+async function runGeminiFileAnalysis(params: {
+  apiKey: string;
+  targetPath: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  os: OperatingSystem;
+  category?: string;
+  extension?: string;
+  fileCount?: number;
+  siblings: string[];
+  childrenSample: string[];
+  safety: SafetyAssessment;
+}): Promise<Omit<FileAnalysisSummary, 'usedMode' | 'requestedMode' | 'model' | 'fallbackReason' | 'safety' | 'analyzedAt'>> {
+  const ai = new GoogleGenAI({
+    apiKey: params.apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  const prompt = [
+    `Analyze this ${params.isDir ? 'directory' : 'file'} before the user decides whether to delete it.`,
+    `OS: ${params.os}`,
+    `Path: ${params.targetPath}`,
+    `Name: ${params.name}`,
+    `Size: ${params.size} bytes`,
+    params.extension ? `Extension: ${params.extension}` : null,
+    params.category ? `Detected category: ${params.category}` : null,
+    params.fileCount ? `Contains roughly ${params.fileCount} files` : null,
+    params.siblings.length > 0 ? `Nearby sibling items: ${params.siblings.slice(0, 16).join(', ')}` : null,
+    params.childrenSample.length > 0 ? `Items inside this folder: ${params.childrenSample.slice(0, 16).join(', ')}` : null,
+    `Safety engine verdict: ${params.safety.verdict} (${params.safety.title})`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: AI_MODEL,
+      system_instruction:
+        'You are a senior systems engineer inside DiskScope, a desktop storage analyzer and safe cleaner. Explain clearly and concisely in plain English what a file or folder is, which software owns or uses it, its purpose for that software, what dependencies rely on it, and the exact effect of deleting it (including whether apps can crash or regenerate it). Be accurate and cautious — never tell a user a critical OS or runtime file is safe to delete.',
+      input: prompt,
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            whatIsIt: { type: 'string', description: '1-2 sentence explanation of what this file or directory is.' },
+            associatedSoftware: { type: 'string', description: 'Software, framework, or OS component that owns or uses it.' },
+            purpose: { type: 'string', description: 'What purpose this file/folder serves for that software.' },
+            dependencies: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '2-4 short items naming software components, libraries, or features that depend on it.',
+            },
+            deletionEffect: { type: 'string', description: 'Exact consequence if the user deletes it.' },
+            recommendation: { type: 'string', description: 'Clear 1-sentence recommendation (Safe to delete / Review carefully / Keep / Blocked).' },
+            regeneratesAutomatically: { type: 'boolean', description: 'Whether the owning software automatically recreates this if deleted.' },
+          },
+          required: [
+            'whatIsIt',
+            'associatedSoftware',
+            'purpose',
+            'dependencies',
+            'deletionEffect',
+            'recommendation',
+            'regeneratesAutomatically',
+          ],
+        },
+      },
+    }),
+    12000,
+    'Gemini analysis',
+  );
+
+  const rawJson = interaction.output_text?.trim();
+  if (!rawJson) {
+    throw new Error('AI returned an empty response.');
+  }
+  const parsed = JSON.parse(rawJson) as {
+    whatIsIt?: string;
+    associatedSoftware?: string;
+    purpose?: string;
+    dependencies?: string[];
+    deletionEffect?: string;
+    recommendation?: string;
+    regeneratesAutomatically?: boolean;
+  };
+
+  if (!parsed.whatIsIt || !parsed.deletionEffect) {
+    throw new Error('AI response was incomplete.');
+  }
+
+  return {
+    path: params.targetPath,
+    name: params.name,
+    isDir: params.isDir,
+    size: params.size,
+    whatIsIt: String(parsed.whatIsIt),
+    associatedSoftware: String(parsed.associatedSoftware || params.safety.associatedSoftware || 'Unknown software'),
+    purpose: String(parsed.purpose || params.safety.reason),
+    dependencies: Array.isArray(parsed.dependencies) && parsed.dependencies.length > 0
+      ? parsed.dependencies.slice(0, 6).map((d) => String(d))
+      : params.safety.dependencies,
+    deletionEffect:
+      params.safety.verdict === 'blocked'
+        ? params.safety.deletionEffect
+        : String(parsed.deletionEffect),
+    recommendation:
+      params.safety.verdict === 'blocked'
+        ? 'Blocked — DiskScope prevents deleting this critical file.'
+        : String(parsed.recommendation || 'Review carefully before deleting.'),
+    regeneratesAutomatically:
+      params.safety.verdict === 'blocked' ? false : Boolean(parsed.regeneratesAutomatically),
+  };
+}
 
 function getHostOS(): OperatingSystem {
   const p = process.platform;
@@ -1485,13 +1777,16 @@ function isSameDriveRoot(a: string, b: string): boolean {
 }
 
 async function moveToWindowsRecycleBin(target: string, isDir: boolean): Promise<void> {
-  const escaped = target.replace(/'/g, "''");
+  if (/[\r\n\0]/.test(target)) {
+    throw new Error('Target path contains invalid control characters.');
+  }
   const script = isDir
-    ? `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')`
-    : `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('${escaped}', 'OnlyErrorDialogs', 'SendToRecycleBin')`;
+    ? "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:DISKSCOPE_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+    : "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:DISKSCOPE_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')";
   await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     timeout: 60000,
     windowsHide: true,
+    env: { ...process.env, DISKSCOPE_TRASH_TARGET: target },
   });
 }
 
@@ -1572,6 +1867,7 @@ interface CleanupResultPayload {
 async function runCleanupOperation(params: {
   rawItems: CleanupItemInput[];
   mode: 'trash' | 'permanent';
+  allowHighRisk?: boolean;
   onTrashItem?: (targetPath: string) => Promise<void>;
   shouldAbort?: () => boolean;
   onStart?: (info: { engine: CleanupEngine; totalTargets: number; totalBytes: number }) => void;
@@ -1580,7 +1876,8 @@ async function runCleanupOperation(params: {
   const startedAt = performance.now();
   const hostOs = getHostOS();
   const cwd = path.resolve(process.cwd());
-  const { mode, onTrashItem, shouldAbort, onStart, onItem } = params;
+  const settings = loadPersistedSettings();
+  const { mode, allowHighRisk = false, onTrashItem, shouldAbort, onStart, onItem } = params;
 
   const items = params.rawItems.filter((it) => typeof it?.path === 'string' && it.path.trim().length > 0);
   const totalTargets = items.length;
@@ -1624,9 +1921,60 @@ async function runCleanupOperation(params: {
     const displayName = item.name || path.basename(target) || target;
     const estimatedBytes = Number.isFinite(item.bytes) ? Math.max(0, Number(item.bytes)) : 0;
 
-    const guard = checkProtectedPath(target, hostOs);
-    if (guard.isProtected) {
-      const reason = guard.reason ?? 'Protected system path';
+    // Pre-delete Safety Engine check (runs even if user explicitly commanded deletion)
+    let isDirHint = false;
+    let symlinkTargetProtected = false;
+    let symlinkTarget: string | undefined;
+    let siblings: string[] = [];
+    try {
+      const preStat = await fsp.lstat(target);
+      isDirHint = preStat.isDirectory();
+      if (preStat.isSymbolicLink()) {
+        const real = await fsp.realpath(target).catch(() => fsp.readlink(target));
+        symlinkTarget = String(real);
+        if (checkProtectedPath(symlinkTarget, hostOs).isProtected) {
+          symlinkTargetProtected = true;
+        }
+      }
+      const parentList = await fsp.readdir(path.dirname(target)).catch(() => [] as string[]);
+      const selfBase = path.basename(target);
+      siblings = parentList.filter((n) => n !== selfBase).slice(0, 32);
+    } catch {
+      // Missing/inaccessible file will still be checked by static rules and reported cleanly below
+    }
+
+    const safety = assessDeletionSafety(target, hostOs, {
+      isDir: isDirHint,
+      siblings,
+      strictMode: settings.safetyStrictMode,
+      symlinkTargetProtected,
+      symlinkTarget,
+    });
+
+    if (safety.verdict === 'blocked') {
+      const reason = `Safety Engine blocked: ${safety.title}. ${safety.deletionEffect}`;
+      blocked.push({ path: target, reason });
+      processedTargets += 1;
+      blockedCount += 1;
+      onItem?.({
+        path: target,
+        requestedPath,
+        name: displayName,
+        bytes: estimatedBytes,
+        status: 'blocked',
+        detail: reason,
+        processedTargets,
+        totalTargets,
+        freedBytes,
+        removedCount,
+        blockedCount,
+        errorCount,
+      });
+      continue;
+    }
+
+    if (safety.verdict === 'high-risk' && settings.blockHighRiskByDefault && !allowHighRisk) {
+      const reason = `High-risk software file (${safety.title}). Confirm override in Cleanup Queue to delete.`;
       blocked.push({ path: target, reason });
       processedTargets += 1;
       blockedCount += 1;
@@ -1792,8 +2140,15 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '16mb' }));
 
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
   app.use('/api', (_req: Request, res: Response, next) => {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     next();
   });
 
@@ -2150,14 +2505,31 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
     res.flushHeaders?.();
 
     let aborted = false;
-    req.on('close', () => {
-      aborted = true;
-    });
-
-    const emit = (event: string, data: unknown) => {
-      if (aborted || res.writableEnded) return;
-      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const onClose = () => {
+      if (!res.writableEnded) aborted = true;
     };
+    req.on('close', onClose);
+    res.on('close', onClose);
+
+    const emit = (event: string, data: unknown): boolean => {
+      if (aborted || res.writableEnded) return false;
+      return res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const waitForDrain = () =>
+      new Promise<void>((resolve) => {
+        if (aborted || res.writableEnded) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          res.off('drain', done);
+          res.off('close', done);
+          resolve();
+        };
+        res.once('drain', done);
+        res.once('close', done);
+      });
 
     try {
       const rootStat = await fsp.lstat(rootPath);
@@ -2252,24 +2624,29 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
         };
       };
 
-      const flushBatch = (force = false) => {
+      const flushBatch = async (force = false) => {
         if (aborted) return;
         const now = performance.now();
         const elapsedSinceEmit = now - lastEmit;
         const shouldEmitFirst = !emittedAnyBatch && (pendingBatch.length >= 40 || elapsedSinceEmit >= 90);
         const shouldEmitNext =
-          emittedAnyBatch && (pendingBatch.length >= 350 || elapsedSinceEmit >= 140);
+          emittedAnyBatch && (pendingBatch.length >= 600 || elapsedSinceEmit >= 220);
 
         if (pendingBatch.length > 0 && (force || shouldEmitFirst || shouldEmitNext)) {
           const batchToSend = pendingBatch;
           pendingBatch = [];
           emittedAnyBatch = true;
           lastEmit = now;
-          emit('batch', {
+          const ok = emit('batch', {
             nodes: batchToSend,
             stats: buildProgress('enumerating'),
           });
-        } else if (pendingBatch.length === 0 && elapsedSinceEmit >= 160 && !force) {
+          if (!ok && !aborted) {
+            await waitForDrain();
+          }
+          // Yield to event loop so Stop signals, telemetry, and API calls stay instantaneous
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        } else if (pendingBatch.length === 0 && elapsedSinceEmit >= 250 && !force) {
           lastEmit = now;
           emit('progress', buildProgress('enumerating'));
         }
@@ -2288,8 +2665,10 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
           waiters.push(resolve);
         });
 
-      const STAT_CHUNK_SIZE = 32;
-      const WORKER_COUNT = 16;
+      // Bounded adaptive concurrency avoids saturating libuv's thread pool or thrashing HDDs/SSDs
+      const cpuCount = os.cpus().length || 2;
+      const STAT_CHUNK_SIZE = 10;
+      const WORKER_COUNT = Math.min(6, Math.max(2, Math.floor(cpuCount / 2)));
       const isWin = hostOs === 'windows';
       const fallbackDirTime = Date.now();
 
@@ -2348,7 +2727,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
         }
 
         if (queue.length > qIdx) notifyAll();
-        flushBatch(false);
+        await flushBatch(false);
 
         // Stat files in parallel batches for dramatic speedup on Windows NTFS & SSDs
         for (let i = 0; i < fileEntries.length; i += STAT_CHUNK_SIZE) {
@@ -2398,7 +2777,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
             latestPath = r.item.fullPath;
           }
 
-          flushBatch(false);
+          await flushBatch(false);
         }
       };
 
@@ -2406,6 +2785,11 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
         while (!aborted && !truncated) {
           if (qIdx < queue.length) {
             const current = queue[qIdx++];
+            // Periodically compact consumed queue slots to keep RAM usage flat on huge drives
+            if (qIdx >= 1024 && qIdx * 2 >= queue.length) {
+              queue.splice(0, qIdx);
+              qIdx = 0;
+            }
             activeWorkers++;
             try {
               await processDirectory(current);
@@ -2431,7 +2815,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
       }
 
       // Flush any trailing nodes before signaling completion
-      flushBatch(true);
+      await flushBatch(true);
 
       const durationMs = Math.max(1, performance.now() - start);
       emit('complete', {
@@ -2574,11 +2958,16 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
     }
   });
 
-  // 6. Safe real cleanup with server-side guardrails, native Trash hook, and zero cross-drive copies
+  // 6. Safe real cleanup with server-side Safety Engine, native Trash hook, and zero cross-drive copies
   app.post('/api/cleanup', async (req: Request, res: Response) => {
-    const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
+    const rawTargets = Array.isArray(req.body?.targets)
+      ? req.body.targets
+      : Array.isArray(req.body?.items)
+        ? req.body.items
+        : [];
     const sizes = (req.body?.sizes && typeof req.body.sizes === 'object' ? req.body.sizes : {}) as Record<string, number>;
     const mode = req.body?.mode === 'permanent' ? 'permanent' : 'trash';
+    const allowHighRisk = req.body?.allowHighRisk === true;
 
     const rawItems: CleanupItemInput[] = rawTargets
       .map((entry: unknown) => {
@@ -2602,6 +2991,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
       const result = await runCleanupOperation({
         rawItems,
         mode,
+        allowHighRisk,
         onTrashItem,
       });
       res.json(result);
@@ -2618,6 +3008,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
         ? req.body.targets
         : [];
     const mode = req.body?.mode === 'permanent' ? 'permanent' : 'trash';
+    const allowHighRisk = req.body?.allowHighRisk === true;
 
     const rawItems: CleanupItemInput[] = rawItemsInput
       .map((entry: unknown) => {
@@ -2657,6 +3048,7 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
       const result = await runCleanupOperation({
         rawItems,
         mode,
+        allowHighRisk,
         onTrashItem,
         shouldAbort: () => closed,
         onStart: (info) => sendEvent('start', info),
@@ -2669,6 +3061,250 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
       if (!res.writableEnded) {
         res.end();
       }
+    }
+  });
+
+  // 8. AI & Safety Settings (API key stays strictly server-side, never returned raw)
+  app.get('/api/settings', (_req: Request, res: Response) => {
+    const settings = loadPersistedSettings();
+    res.json(toPublicSettings(settings));
+  });
+
+  app.post('/api/settings', async (req: Request, res: Response) => {
+    try {
+      const current = loadPersistedSettings();
+      const next: PersistedSettings = { ...current };
+
+      if (req.body?.aiMode === 'auto' || req.body?.aiMode === 'ai' || req.body?.aiMode === 'offline') {
+        next.aiMode = req.body.aiMode;
+      }
+      if (typeof req.body?.safetyStrictMode === 'boolean') {
+        next.safetyStrictMode = req.body.safetyStrictMode;
+      }
+      if (typeof req.body?.blockHighRiskByDefault === 'boolean') {
+        next.blockHighRiskByDefault = req.body.blockHighRiskByDefault;
+      }
+      if (req.body?.clearApiKey === true) {
+        next.savedApiKey = '';
+        next.lastTestedOk = null;
+        next.lastTestedAt = null;
+        analysisCache.clear();
+      } else if (typeof req.body?.apiKey === 'string') {
+        const trimmed = req.body.apiKey.trim();
+        if (trimmed.length > 0) {
+          if (trimmed.length < 10 || trimmed.length > 256 || /\s/.test(trimmed)) {
+            res.status(400).json({ error: 'API key format looks invalid. Paste your full Gemini API key without spaces.' });
+            return;
+          }
+          next.savedApiKey = trimmed;
+          next.lastTestedOk = null;
+          next.lastTestedAt = null;
+          analysisCache.clear();
+        }
+      }
+
+      await savePersistedSettings(next);
+      res.json(toPublicSettings(next));
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message || 'Failed to save settings' });
+    }
+  });
+
+  // 8b. Validate active AI API key & internet connectivity
+  app.post('/api/settings/test-ai', async (_req: Request, res: Response) => {
+    const settings = loadPersistedSettings();
+    const { key, source } = resolveApiKey(settings);
+    const start = performance.now();
+
+    if (!key) {
+      const payload: AiConnectionTestResult = {
+        ok: false,
+        latencyMs: 0,
+        model: AI_MODEL,
+        keySource: 'none',
+        error: 'No Gemini API key configured. Save a key below or use Offline mode.',
+      };
+      res.json(payload);
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: key,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      await withTimeout(
+        ai.interactions.create({
+          model: AI_MODEL,
+          input: 'Reply with OK',
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+        10000,
+        'Connection test',
+      );
+      const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      await savePersistedSettings({
+        ...settings,
+        lastTestedOk: true,
+        lastTestedAt: Date.now(),
+      });
+      const payload: AiConnectionTestResult = {
+        ok: true,
+        latencyMs,
+        model: AI_MODEL,
+        keySource: source,
+      };
+      res.json(payload);
+    } catch (err) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      await savePersistedSettings({
+        ...settings,
+        lastTestedOk: false,
+        lastTestedAt: Date.now(),
+      });
+      const payload: AiConnectionTestResult = {
+        ok: false,
+        latencyMs,
+        model: AI_MODEL,
+        keySource: source,
+        error: formatAiError(err),
+      };
+      res.json(payload);
+    }
+  });
+
+  // 9. File / Directory Impact & Safety Analyzer (Auto / AI / Offline)
+  app.post('/api/analyze', async (req: Request, res: Response) => {
+    const rawPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    if (!rawPath) {
+      res.status(400).json({ error: 'File or directory path is required.' });
+      return;
+    }
+    const isDir = Boolean(req.body?.isDir);
+    const size = typeof req.body?.size === 'number' && Number.isFinite(req.body.size) ? Math.max(0, req.body.size) : 0;
+    const osName: OperatingSystem =
+      req.body?.os === 'windows' || req.body?.os === 'macos' || req.body?.os === 'linux'
+        ? req.body.os
+        : getHostOS();
+    const name = typeof req.body?.name === 'string' && req.body.name.trim()
+      ? req.body.name.trim()
+      : path.basename(rawPath) || rawPath;
+    const category = typeof req.body?.category === 'string' ? req.body.category : undefined;
+    const extension = typeof req.body?.extension === 'string' ? req.body.extension : undefined;
+    const fileCount = typeof req.body?.fileCount === 'number' ? req.body.fileCount : undefined;
+    const clientSiblings = Array.isArray(req.body?.siblings)
+      ? req.body.siblings.filter((s: unknown): s is string => typeof s === 'string').slice(0, 32)
+      : [];
+
+    const settings = loadPersistedSettings();
+    const requestedMode: AiMode =
+      req.body?.mode === 'auto' || req.body?.mode === 'ai' || req.body?.mode === 'offline'
+        ? req.body.mode
+        : settings.aiMode;
+
+    const fsContext = await readContextSafely(rawPath, isDir);
+    const mergedSiblings = fsContext.siblings.length > 0 ? fsContext.siblings : clientSiblings;
+    const safety = assessDeletionSafety(rawPath, osName, {
+      isDir,
+      siblings: mergedSiblings,
+      strictMode: settings.safetyStrictMode,
+      symlinkTargetProtected: fsContext.symlinkTargetProtected,
+      symlinkTarget: fsContext.symlinkTarget,
+    });
+
+    const offlineSummary = () => ({
+      ...analyzeFileOffline(
+        {
+          path: rawPath,
+          name,
+          isDir,
+          size,
+          os: osName,
+          category,
+          extension,
+          fileCount,
+          siblings: mergedSiblings,
+          childrenSample: fsContext.childrenSample,
+          strictMode: settings.safetyStrictMode,
+          symlinkTargetProtected: fsContext.symlinkTargetProtected,
+          symlinkTarget: fsContext.symlinkTarget,
+        },
+        safety,
+      ),
+      requestedMode,
+    });
+
+    // Offline mode: strictly local, zero external requests
+    if (requestedMode === 'offline') {
+      res.json(offlineSummary());
+      return;
+    }
+
+    const cacheKey = `${requestedMode}|${osName}|${rawPath}|${size}|${settings.safetyStrictMode}`;
+    const cached = analysisCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.value);
+      return;
+    }
+
+    const { key } = resolveApiKey(settings);
+    if (!key) {
+      if (requestedMode === 'auto') {
+        const fallback = offlineSummary();
+        fallback.fallbackReason = 'Auto mode switched to Offline: No Gemini API key configured.';
+        res.json(fallback);
+        return;
+      }
+      res.status(400).json({
+        error: 'No Gemini API key configured. Add your API key in Settings or switch to Offline/Auto mode.',
+        safety,
+      });
+      return;
+    }
+
+    try {
+      const aiFields = await runGeminiFileAnalysis({
+        apiKey: key,
+        targetPath: rawPath,
+        name,
+        isDir,
+        size,
+        os: osName,
+        category,
+        extension,
+        fileCount,
+        siblings: mergedSiblings,
+        childrenSample: fsContext.childrenSample,
+        safety,
+      });
+      const summary: FileAnalysisSummary = {
+        ...aiFields,
+        usedMode: 'ai',
+        requestedMode,
+        model: AI_MODEL,
+        fallbackReason: null,
+        safety,
+        analyzedAt: Date.now(),
+      };
+      if (analysisCache.size > 150) {
+        const oldestKey = analysisCache.keys().next().value;
+        if (oldestKey) analysisCache.delete(oldestKey);
+      }
+      analysisCache.set(cacheKey, { value: summary, expiresAt: Date.now() + 5 * 60 * 1000 });
+      res.json(summary);
+    } catch (err) {
+      const reason = formatAiError(err);
+      if (requestedMode === 'auto') {
+        const fallback = offlineSummary();
+        fallback.fallbackReason = `Auto mode switched to Offline: ${reason}`;
+        res.json(fallback);
+        return;
+      }
+      res.status(502).json({
+        error: reason,
+        safety,
+      });
     }
   });
 

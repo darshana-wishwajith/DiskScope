@@ -8,6 +8,19 @@ let mainWindow = null;
 let embeddedServer = null;
 let devServerChild = null;
 let isQuitting = false;
+let activeAppOrigin = null;
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
 
 function waitForHealth(baseUrl, timeoutMs = 15000) {
   const start = Date.now();
@@ -116,6 +129,21 @@ async function createMainWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!activeAppOrigin) return;
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.origin !== activeAppOrigin) {
+        event.preventDefault();
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          void shell.openExternal(targetUrl);
+        }
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
   });
@@ -126,6 +154,7 @@ async function createMainWindow() {
 
   try {
     const appUrl = await resolveBackendUrl();
+    activeAppOrigin = new URL(appUrl).origin;
     if (!mainWindow || mainWindow.isDestroyed()) return;
     await mainWindow.loadURL(appUrl);
   } catch (err) {
@@ -159,6 +188,7 @@ async function shutdownBackend() {
 }
 
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return;
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.diskscope.app');
   }

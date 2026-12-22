@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Settings,
   Shield,
   SlidersHorizontal,
   Square,
@@ -30,6 +31,9 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_META,
+  type AiMode,
+  type AppSettings,
+  type ArenaNode,
   type CleanupEngine,
   type CleanupItemLog,
   type CleanupJobState,
@@ -53,11 +57,14 @@ import {
 } from './engine/arenaTree';
 import { resolveCleanupQueue, selectSmartCleanPreset } from './engine/cleanup';
 import {
+  fetchAppSettings,
   fetchStorageDevices,
   restoreServerTrash,
   scanLiveServerPath,
   streamServerCleanup,
   subscribeTelemetry,
+  testAiConnection,
+  updateAppSettings,
 } from './engine/liveScanner';
 import {
   scanFromFileList,
@@ -79,6 +86,8 @@ import { LargeStaleView } from './components/LargeStaleView';
 import { GuardrailsView } from './components/GuardrailsView';
 import { DevicesView } from './components/DevicesView';
 import { CleanupDrawer } from './components/CleanupDrawer';
+import { SettingsView } from './components/SettingsView';
+import { FileInspectorDrawer } from './components/FileInspectorDrawer';
 import { ThroughputChart, type ThroughputPoint } from './components/TelemetryCharts';
 
 interface ToastMessage {
@@ -159,6 +168,11 @@ export default function App() {
   const [trashHistory, setTrashHistory] = useState<TrashEntry[]>([]);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // Settings & AI / Offline File Inspector
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [inspectedNode, setInspectedNode] = useState<ArenaNode | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
@@ -175,6 +189,34 @@ export default function App() {
       // Ignore storage errors
     }
   }, [isDark]);
+
+  // Load persisted AI / safety settings from local backend on mount
+  const reloadSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    try {
+      const next = await fetchAppSettings();
+      setAppSettings(next);
+    } catch {
+      // Fall back to safe defaults when running without live backend
+      setAppSettings({
+        aiMode: 'auto',
+        hasApiKey: false,
+        keySource: 'none',
+        maskedKey: null,
+        lastTestedOk: null,
+        lastTestedAt: null,
+        safetyStrictMode: true,
+        blockHighRiskByDefault: true,
+        model: 'gemini-helium',
+      });
+    } finally {
+      setSettingsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadSettings();
+  }, [reloadSettings]);
 
   // Subscribe to real-time read/write throughput & temperature telemetry stream
   useEffect(() => {
@@ -304,22 +346,26 @@ export default function App() {
       try {
         const next = await scanLiveServerPath(
           targetPath,
-          (p) => setScanProgress(p),
+          (p) => {
+            startTransition(() => setScanProgress(p));
+          },
           controller.signal,
           {
             stopSignal: stopController.signal,
             onBatch: (partial) => {
               if (controller.signal.aborted) return;
-              setVolume(partial);
-              if (!receivedFirstBatch) {
-                receivedFirstBatch = true;
-                setFolderId(partial.rootId);
-                setNavHistory([partial.rootId]);
-                setNavIndex(0);
-                setCustomPath(partial.mountPath);
-              } else {
-                setFolderId((curr) => (partial.nodes.has(curr) ? curr : partial.rootId));
-              }
+              startTransition(() => {
+                setVolume(partial);
+                if (!receivedFirstBatch) {
+                  receivedFirstBatch = true;
+                  setFolderId(partial.rootId);
+                  setNavHistory([partial.rootId]);
+                  setNavIndex(0);
+                  setCustomPath(partial.mountPath);
+                } else {
+                  setFolderId((curr) => (partial.nodes.has(curr) ? curr : partial.rootId));
+                }
+              });
             },
           },
         );
@@ -681,7 +727,7 @@ export default function App() {
     setDrawerOpen(true);
   };
 
-  const handleExecuteCleanup = async (mode: DeleteMode) => {
+  const handleExecuteCleanup = async (mode: DeleteMode, allowHighRisk = false) => {
     if (!volume || cleanupResolution.effectiveIds.length === 0) return;
 
     const targetIds = cleanupResolution.effectiveIds;
@@ -731,6 +777,7 @@ export default function App() {
 
       try {
         const res = await streamServerCleanup(items, mode, {
+          allowHighRisk,
           onStart: (ev) => {
             liveEngine = ev.engine;
             setCleanupJob((prev) =>
@@ -1037,6 +1084,7 @@ export default function App() {
     { id: 'duplicates', label: 'Duplicates', icon: Copy },
     { id: 'large-stale', label: 'Large & Stale', icon: SlidersHorizontal },
     { id: 'guardrails', label: 'Guardrails', icon: Shield },
+    { id: 'settings', label: 'Settings', icon: Settings, alwaysEnabled: true },
   ];
 
   const capacityUsedRatio =
@@ -1534,8 +1582,22 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'settings' && (
+              <SettingsView
+                settings={appSettings}
+                loading={settingsLoading}
+                onUpdateSettings={async (patch) => {
+                  const updated = await updateAppSettings(patch);
+                  setAppSettings(updated);
+                  return updated;
+                }}
+                onTestAi={() => testAiConnection()}
+                onOpenGuardrails={() => setActiveTab('guardrails')}
+              />
+            )}
+
             {/* Initial Loading State on Analyzer — shown strictly until real data finishes loading */}
-            {activeTab !== 'devices' && !volume && scanning && (
+            {activeTab !== 'devices' && activeTab !== 'settings' && !volume && scanning && (
               <div className="flex min-h-[65vh] flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-[#13161B]">
                 <Loader2 className="h-7 w-7 animate-spin text-blue-600 dark:text-blue-400" />
                 <h1 className="mt-4 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1585,7 +1647,7 @@ export default function App() {
             )}
 
             {/* Real Error State */}
-            {activeTab !== 'devices' && !volume && !scanning && scanError && (
+            {activeTab !== 'devices' && activeTab !== 'settings' && !volume && !scanning && scanError && (
               <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-[#13161B]">
                 <AlertCircle className="h-7 w-7 text-red-600 dark:text-red-400" />
                 <h1 className="mt-4 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1630,7 +1692,7 @@ export default function App() {
             )}
 
             {/* Partial / Truncation Notice */}
-            {activeTab !== 'devices' && !scanning && volume?.scanStats.truncated && (
+            {activeTab !== 'devices' && activeTab !== 'settings' && !scanning && volume?.scanStats.truncated && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/80 px-4 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                 <span>
                   {volume.scanStats.engineLabel.includes('stopped early')
@@ -1981,6 +2043,7 @@ export default function App() {
                     onBatchQueue={handleBatchQueue}
                     onBatchUnqueue={handleBatchUnqueue}
                     onOpenDrawer={() => setDrawerOpen(true)}
+                    onInspectNode={(node) => setInspectedNode(node)}
                     onResetFilters={() => {
                       setSearchQuery('');
                       setCategoryFilter('all');
@@ -2036,6 +2099,8 @@ export default function App() {
           resolution={cleanupResolution}
           trashHistory={trashHistory}
           cleanupJob={cleanupJob}
+          safetyStrictMode={appSettings?.safetyStrictMode ?? true}
+          blockHighRiskByDefault={appSettings?.blockHighRiskByDefault ?? true}
           onClose={() => {
             setDrawerOpen(false);
             if (cleanupJob?.phase === 'complete') setCleanupJob(null);
@@ -2044,6 +2109,7 @@ export default function App() {
           onRescan={() => {
             if (volume.scanSource === 'server-live') void startLiveScan(volume.mountPath);
           }}
+          onInspectNode={(node) => setInspectedNode(node)}
           onRemoveFromQueue={(id) =>
             setQueuedIds((prev) => {
               const next = new Set(prev);
@@ -2053,8 +2119,25 @@ export default function App() {
           }
           onRemoveGroupFromQueue={handleBatchUnqueue}
           onClearQueue={() => setQueuedIds(new Set())}
-          onExecuteCleanup={(mode) => void handleExecuteCleanup(mode)}
+          onExecuteCleanup={(mode, allowHighRisk) => void handleExecuteCleanup(mode, allowHighRisk)}
           onRestoreEntry={(id) => void handleRestoreEntry(id)}
+        />
+      )}
+
+      {/* AI / Offline File & Folder Impact Inspector */}
+      {volume && (
+        <FileInspectorDrawer
+          node={inspectedNode}
+          volume={volume}
+          defaultMode={(appSettings?.aiMode ?? 'auto') as AiMode}
+          strictMode={appSettings?.safetyStrictMode ?? true}
+          isQueued={inspectedNode ? queuedIds.has(inspectedNode.id) : false}
+          onClose={() => setInspectedNode(null)}
+          onToggleQueue={(id) => handleToggleQueue(id)}
+          onOpenSettings={() => {
+            setInspectedNode(null);
+            setActiveTab('settings');
+          }}
         />
       )}
 

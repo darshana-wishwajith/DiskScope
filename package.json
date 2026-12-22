@@ -1,5 +1,23 @@
 {
-  "name": "react-example",
+  "name": "diskscope",
+  "description": "Fast, low-resource storage allocation analyzer, smart cleaner, pre-delete safety engine, and AI/offline file impact inspector for desktop.",
+  "license": "MIT",
+  "author": {
+    "name": "Darshana Wishwajith",
+    "email": "Darshanawishwajith494@gmail.com"
+  },
+  "keywords": [
+    "disk-analyzer",
+    "storage-analyzer",
+    "disk-cleaner",
+    "treemap",
+    "sunburst",
+    "electron",
+    "windows",
+    "smart-health",
+    "safety-engine",
+    "open-source"
+  ],
   "private": true,
   "version": "1.1.0",
   "type": "module",
@@ -10,7 +28,9 @@
     "build:server": "node scripts/build-server.mjs",
     "build:electron": "npm run build && npm run build:server",
     "electron:start": "npx electron .",
+    "desktop:dir": "npm run build:electron && electron-builder --dir",
     "desktop:pack": "npm run build:electron && electron-builder",
+    "desktop:win": "npm run build:electron && electron-builder --win nsis",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server dist-electron release server.js",

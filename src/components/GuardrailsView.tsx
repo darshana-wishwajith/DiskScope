@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Lock, ShieldAlert } from 'lucide-react';
-import { GUARDRAIL_RULES, checkProtectedPath } from '../engine/guardrails';
+import { AlertTriangle, CheckCircle2, Lock, ShieldAlert } from 'lucide-react';
+import { GUARDRAIL_RULES } from '../engine/guardrails';
+import { SAFETY_RULES, assessDeletionSafety } from '../engine/safetyEngine';
 import type { OperatingSystem, ScanVolume } from '../engine/types';
 import { formatBytes } from '../engine/format';
 
@@ -19,7 +20,7 @@ export function GuardrailsView({ volume }: GuardrailsViewProps) {
   const [testOs, setTestOs] = useState<OperatingSystem>(volume.os);
 
   const checkResult = useMemo(
-    () => checkProtectedPath(testPath, testOs),
+    () => assessDeletionSafety(testPath, testOs),
     [testPath, testOs],
   );
 
@@ -42,17 +43,26 @@ export function GuardrailsView({ volume }: GuardrailsViewProps) {
     [protectedInVolume],
   );
 
+  const verdictTone =
+    checkResult.verdict === 'blocked'
+      ? 'text-red-700 dark:text-red-400'
+      : checkResult.verdict === 'high-risk'
+        ? 'text-amber-700 dark:text-amber-400'
+        : checkResult.verdict === 'safe'
+          ? 'text-emerald-700 dark:text-emerald-400'
+          : 'text-zinc-700 dark:text-zinc-300';
+
   return (
     <div className="space-y-5">
-      {/* Intro + Live Path Tester */}
+      {/* Intro + Live Safety Engine Tester */}
       <div className="rounded-lg border border-zinc-200 bg-white px-5 py-4 dark:border-zinc-800 dark:bg-[#13161B]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-              Protected System Path Guardrails
+              Pre-Delete Safety Engine &amp; Guardrails
             </h2>
             <p className="mt-0.5 text-[13px] text-zinc-500 dark:text-zinc-400">
-              Enforced at both UI and core engine levels (and mirrored in Electron&apos;s main process IPC handler) to prevent accidental OS damage.
+              Runs automatically in both the UI and backend before every deletion — blocking OS, driver, and core software runtime files even if deletion is explicitly commanded.
             </p>
           </div>
           <div className="text-right font-mono tabular-nums">
@@ -86,28 +96,28 @@ export function GuardrailsView({ volume }: GuardrailsViewProps) {
               className="min-w-[240px] flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-[12px] text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
-          <div
-            className={`mt-2.5 flex items-center gap-2 text-[12px] ${
-              checkResult.isProtected
-                ? 'text-red-700 dark:text-red-400'
-                : 'text-emerald-700 dark:text-emerald-400'
-            }`}
-          >
-            {checkResult.isProtected ? (
-              <>
+          <div className={`mt-3 space-y-1 text-[12px] ${verdictTone}`}>
+            <div className="flex items-center gap-2">
+              {checkResult.verdict === 'blocked' ? (
                 <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <strong className="font-semibold">Blocked:</strong> {checkResult.reason}
-                </span>
-              </>
-            ) : (
-              <>
+              ) : checkResult.verdict === 'high-risk' ? (
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              ) : checkResult.verdict === 'safe' ? (
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <strong className="font-semibold">Allowed:</strong> Not matched by any critical system path rule.
-                </span>
-              </>
-            )}
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>
+                <strong className="font-semibold uppercase">
+                  {checkResult.verdict.replace('-', ' ')}:
+                </strong>{' '}
+                {checkResult.title}
+                {checkResult.associatedSoftware ? ` · ${checkResult.associatedSoftware}` : ''}
+              </span>
+            </div>
+            <p className="pl-5 text-zinc-600 dark:text-zinc-400">
+              {checkResult.deletionEffect}
+            </p>
           </div>
         </div>
       </div>
@@ -144,10 +154,58 @@ export function GuardrailsView({ volume }: GuardrailsViewProps) {
         </div>
       )}
 
-      {/* Full cross-platform ruleset */}
+      {/* Software-Crash & Runtime Dependency Safety Rules */}
       <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
         <div className="border-b border-zinc-200 px-4 py-3 text-[13px] font-medium text-zinc-900 dark:border-zinc-800 dark:text-zinc-100">
-          Cross-Platform Protection Ruleset ({GUARDRAIL_RULES.length} rules)
+          Software Integrity &amp; Dependency Rules ({SAFETY_RULES.length} rules)
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-zinc-200 bg-zinc-50/70 text-[12px] font-medium text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+                <th className="py-2.5 pl-4 pr-3">Rule</th>
+                <th className="px-3 py-2.5">Action</th>
+                <th className="px-3 py-2.5">Protected Pattern</th>
+                <th className="py-2.5 pl-3 pr-4">Deletion Impact</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+              {SAFETY_RULES.map((rule) => (
+                <tr key={rule.id} className="hover:bg-zinc-50/60 dark:hover:bg-zinc-800/30">
+                  <td className="whitespace-nowrap py-2.5 pl-4 pr-3 font-medium text-zinc-900 dark:text-zinc-100">
+                    <div>{rule.title}</div>
+                    <div className="text-[11px] font-normal text-zinc-500 dark:text-zinc-400">
+                      {rule.associatedSoftware}
+                    </div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase">
+                    <span
+                      className={
+                        rule.verdict === 'blocked'
+                          ? 'text-red-700 dark:text-red-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }
+                    >
+                      {rule.verdict === 'blocked' ? 'Hard Block' : 'High Risk'}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                    {rule.pattern}
+                  </td>
+                  <td className="py-2.5 pl-3 pr-4 text-[12px] text-zinc-500 dark:text-zinc-400">
+                    {rule.deletionEffect}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Base OS path ruleset */}
+      <div className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
+        <div className="border-b border-zinc-200 px-4 py-3 text-[13px] font-medium text-zinc-900 dark:border-zinc-800 dark:text-zinc-100">
+          Base Operating System Path Rules ({GUARDRAIL_RULES.length} rules)
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-[13px]">
@@ -183,3 +241,4 @@ export function GuardrailsView({ volume }: GuardrailsViewProps) {
     </div>
   );
 }
+

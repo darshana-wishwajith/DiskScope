@@ -1,12 +1,17 @@
-import { buildArenaNodes, type ArenaNodeInput } from './arenaTree';
+import { IncrementalArenaBuilder, type ArenaNodeInput } from './arenaTree';
 import type {
+  AiConnectionTestResult,
+  AiMode,
+  AppSettings,
   BenchmarkResult,
   CleanupEngine,
   DeleteMode,
   DevicesResponse,
   DriveType,
   DuplicatePipelineResult,
+  FileAnalysisSummary,
   OperatingSystem,
+  SafetyAssessment,
   ScanProgress,
   ScanVolume,
   TelemetryPacket,
@@ -307,12 +312,35 @@ export function scanLiveServerPath(
     const stopSignal = options?.stopSignal;
 
     let meta: StreamMeta | null = null;
-    const accumulatedNodes: ArenaNodeInput[] = [];
+    let builder: IncrementalArenaBuilder | null = null;
     let lastProgress: ScanProgress | null = null;
     let hasEmittedLive = false;
     let lastSnapshotTime = 0;
+    let filesCountSeen = 0;
+    let foldersCountSeen = 0;
     let startedAt = performance.now();
     let settled = false;
+
+    const getAdaptiveIntervalMs = (nodeCount: number): number => {
+      if (nodeCount < 5_000) return 600;
+      if (nodeCount < 25_000) return 1_100;
+      if (nodeCount < 60_000) return 1_800;
+      return 2_500;
+    };
+
+    const ensureBuilder = (osHint: OperatingSystem): IncrementalArenaBuilder => {
+      if (!builder) builder = new IncrementalArenaBuilder(osHint);
+      return builder;
+    };
+
+    const ingestNodes = (nodes: ArenaNodeInput[], osHint: OperatingSystem) => {
+      const b = ensureBuilder(osHint);
+      b.addNodes(nodes);
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].isDir) foldersCountSeen++;
+        else filesCountSeen++;
+      }
+    };
 
     const buildVolumeSnapshot = (
       overrideMeta?: {
@@ -324,19 +352,16 @@ export function scanLiveServerPath(
         truncated?: boolean;
       },
       stoppedEarly = false,
+      finalizeTree = false,
     ): ScanVolume | null => {
-      if (!meta || accumulatedNodes.length === 0) return null;
-      const { nodes, nodeIds, rootId } = buildArenaNodes(accumulatedNodes, meta.os);
+      if (!meta || !builder || builder.size === 0) return null;
+      const { nodes, nodeIds, rootId } = finalizeTree
+        ? builder.finalize()
+        : builder.toSnapshot();
       const usedBytes = nodes.get(rootId)?.size ?? overrideMeta?.usedBytes ?? lastProgress?.bytesScanned ?? 0;
       const elapsedMs = Math.max(1, overrideMeta?.durationMs ?? lastProgress?.elapsedMs ?? (performance.now() - startedAt));
-      const filesScanned =
-        overrideMeta?.filesScanned ??
-        lastProgress?.filesScanned ??
-        accumulatedNodes.reduce((acc, n) => acc + (n.isDir ? 0 : 1), 0);
-      const foldersScanned =
-        overrideMeta?.foldersScanned ??
-        lastProgress?.foldersScanned ??
-        accumulatedNodes.reduce((acc, n) => acc + (n.isDir ? 1 : 0), 0);
+      const filesScanned = overrideMeta?.filesScanned ?? lastProgress?.filesScanned ?? filesCountSeen;
+      const foldersScanned = overrideMeta?.foldersScanned ?? lastProgress?.foldersScanned ?? foldersCountSeen;
       const filesPerSecond =
         overrideMeta?.filesPerSecond ??
         lastProgress?.filesPerSecond ??
@@ -381,6 +406,7 @@ export function scanLiveServerPath(
       if (settled) return;
       settled = true;
       cleanup();
+      builder = null;
       reject(new DOMException('Scan aborted', 'AbortError'));
     };
 
@@ -388,7 +414,8 @@ export function scanLiveServerPath(
       if (settled) return;
       settled = true;
       cleanup();
-      const partial = buildVolumeSnapshot({ truncated: true }, true);
+      const partial = buildVolumeSnapshot({ truncated: true }, true, true);
+      builder = null;
       if (partial) {
         resolve(partial);
       } else {
@@ -405,8 +432,9 @@ export function scanLiveServerPath(
         const data = JSON.parse((event as MessageEvent).data) as StreamMeta;
         meta = data;
         startedAt = performance.now();
+        ensureBuilder(data.os);
         if (data.rootNode) {
-          accumulatedNodes.push(data.rootNode);
+          ingestNodes([data.rootNode], data.os);
         }
       } catch {
         // Ignore malformed meta packet
@@ -420,20 +448,19 @@ export function scanLiveServerPath(
           nodes: ArenaNodeInput[];
           stats?: ScanProgress;
         };
-        if (Array.isArray(payload.nodes) && payload.nodes.length > 0) {
-          for (let i = 0; i < payload.nodes.length; i++) {
-            accumulatedNodes.push(payload.nodes[i]);
-          }
+        if (meta && Array.isArray(payload.nodes) && payload.nodes.length > 0) {
+          ingestNodes(payload.nodes, meta.os);
         }
         if (payload.stats) {
           lastProgress = payload.stats;
           onProgress?.(payload.stats);
         }
 
-        if (onBatch && meta && accumulatedNodes.length > 1) {
+        if (onBatch && meta && builder && builder.size > 1) {
           const now = performance.now();
-          if (!hasEmittedLive || now - lastSnapshotTime >= 450) {
-            const snapshot = buildVolumeSnapshot(undefined, false);
+          const interval = getAdaptiveIntervalMs(builder.size);
+          if (!hasEmittedLive || now - lastSnapshotTime >= interval) {
+            const snapshot = buildVolumeSnapshot(undefined, false, false);
             if (snapshot) {
               hasEmittedLive = true;
               lastSnapshotTime = now;
@@ -475,23 +502,25 @@ export function scanLiveServerPath(
         };
 
         // Backwards compatible: handle older servers that send nodes[] only in complete
-        if (Array.isArray(payload.nodes) && payload.nodes.length > 0 && accumulatedNodes.length <= 1) {
+        if (Array.isArray(payload.nodes) && payload.nodes.length > 0 && (!builder || builder.size <= 1)) {
           meta = payload.meta;
-          accumulatedNodes.length = 0;
-          for (let i = 0; i < payload.nodes.length; i++) {
-            accumulatedNodes.push(payload.nodes[i]);
-          }
+          builder = new IncrementalArenaBuilder(payload.meta.os);
+          filesCountSeen = 0;
+          foldersCountSeen = 0;
+          ingestNodes(payload.nodes, payload.meta.os);
         } else {
           meta = { ...(meta ?? {}), ...payload.meta };
         }
 
-        const finalVolume = buildVolumeSnapshot(payload.meta, false);
+        const finalVolume = buildVolumeSnapshot(payload.meta, false, true);
+        builder = null;
         if (!finalVolume) {
           reject(new Error('Scan completed without returning any directory nodes.'));
           return;
         }
         resolve(finalVolume);
       } catch (err) {
+        builder = null;
         reject(err);
       }
     });
@@ -504,6 +533,7 @@ export function scanLiveServerPath(
       if (data) {
         try {
           const parsed = JSON.parse(data);
+          builder = null;
           reject(new Error(parsed.message || 'Live scan error'));
           return;
         } catch {
@@ -511,7 +541,8 @@ export function scanLiveServerPath(
         }
       }
       // If we already streamed real files before disconnect, preserve them rather than wiping view
-      const partial = buildVolumeSnapshot({ truncated: true }, true);
+      const partial = buildVolumeSnapshot({ truncated: true }, true, true);
+      builder = null;
       if (partial && partial.scanStats.filesScanned > 0) {
         resolve(partial);
         return;
@@ -582,11 +613,12 @@ export async function executeServerCleanup(
   targets: string[],
   mode: DeleteMode,
   sizes?: Record<string, number>,
+  allowHighRisk = false,
 ): Promise<ServerCleanupResult> {
   const res = await fetch(apiUrl('/api/cleanup'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ targets, mode, sizes }),
+    body: JSON.stringify({ targets, mode, sizes, allowHighRisk }),
   });
   return parseJsonResponse<ServerCleanupResult>(res, '/api/cleanup');
 }
@@ -595,6 +627,7 @@ export async function streamServerCleanup(
   items: ServerCleanupItemInput[],
   mode: DeleteMode,
   handlers: {
+    allowHighRisk?: boolean;
     onStart?: (event: ServerCleanupStartEvent) => void;
     onItem?: (event: ServerCleanupItemEvent) => void;
     signal?: AbortSignal;
@@ -603,7 +636,7 @@ export async function streamServerCleanup(
   const res = await fetch(apiUrl('/api/cleanup/stream'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ items, mode }),
+    body: JSON.stringify({ items, mode, allowHighRisk: handlers.allowHighRisk === true }),
     signal: handlers.signal,
   });
 
@@ -615,6 +648,7 @@ export async function streamServerCleanup(
       items.map((i) => i.path),
       mode,
       sizes,
+      handlers.allowHighRisk === true,
     );
   }
 
@@ -705,4 +739,74 @@ export async function restoreServerTrash(entryId: string): Promise<{
     body: JSON.stringify({ entryId }),
   });
   return parseJsonResponse(res, '/api/restore');
+}
+
+export async function fetchAppSettings(): Promise<AppSettings> {
+  const res = await fetch(apiUrl('/api/settings'), {
+    headers: { Accept: 'application/json' },
+  });
+  return parseJsonResponse<AppSettings>(res, '/api/settings');
+}
+
+export async function updateAppSettings(patch: {
+  aiMode?: AiMode;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  safetyStrictMode?: boolean;
+  blockHighRiskByDefault?: boolean;
+}): Promise<AppSettings> {
+  const res = await fetch(apiUrl('/api/settings'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return parseJsonResponse<AppSettings>(res, '/api/settings');
+}
+
+export async function testAiConnection(): Promise<AiConnectionTestResult> {
+  const res = await fetch(apiUrl('/api/settings/test-ai'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+  });
+  return parseJsonResponse<AiConnectionTestResult>(res, '/api/settings/test-ai');
+}
+
+export class AnalyzeAiError extends Error {
+  safety?: SafetyAssessment;
+  constructor(message: string, safety?: SafetyAssessment) {
+    super(message);
+    this.safety = safety;
+  }
+}
+
+export async function analyzeTargetItem(payload: {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  os: OperatingSystem;
+  category?: string;
+  extension?: string;
+  fileCount?: number;
+  siblings?: string[];
+  mode?: AiMode;
+}): Promise<FileAnalysisSummary> {
+  const res = await fetch(apiUrl('/api/analyze'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = `Analysis failed (HTTP ${res.status})`;
+    let safety: SafetyAssessment | undefined;
+    try {
+      const parsed = (await res.json()) as { error?: string; safety?: SafetyAssessment };
+      if (parsed.error) message = parsed.error;
+      if (parsed.safety) safety = parsed.safety;
+    } catch {
+      // Keep default message
+    }
+    throw new AnalyzeAiError(message, safety);
+  }
+  return res.json() as Promise<FileAnalysisSummary>;
 }

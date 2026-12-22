@@ -341,13 +341,69 @@ export interface TrashEntry {
   parentLinks: Array<{ parentId: number; childId: number }>;
 }
 
+export type AiMode = 'auto' | 'ai' | 'offline';
+export type SafetyVerdict = 'blocked' | 'high-risk' | 'caution' | 'safe';
+
+export interface SafetyAssessment {
+  verdict: SafetyVerdict;
+  ruleId: string | null;
+  title: string;
+  reason: string;
+  associatedSoftware: string | null;
+  deletionEffect: string;
+  dependencies: string[];
+  canOverride: boolean;
+  confidence: 'high' | 'medium';
+}
+
+export interface FileAnalysisSummary {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  usedMode: 'ai' | 'offline';
+  requestedMode: AiMode;
+  model: string | null;
+  fallbackReason: string | null;
+  whatIsIt: string;
+  associatedSoftware: string;
+  purpose: string;
+  dependencies: string[];
+  deletionEffect: string;
+  recommendation: string;
+  regeneratesAutomatically: boolean;
+  safety: SafetyAssessment;
+  analyzedAt: number;
+}
+
+export interface AppSettings {
+  aiMode: AiMode;
+  hasApiKey: boolean;
+  keySource: 'saved' | 'env' | 'none';
+  maskedKey: string | null;
+  lastTestedOk: boolean | null;
+  lastTestedAt: number | null;
+  safetyStrictMode: boolean;
+  blockHighRiskByDefault: boolean;
+  model: string;
+}
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  keySource: 'saved' | 'env' | 'none';
+  error?: string;
+}
+
 export type WorkspaceTab =
   | 'analyzer'
   | 'devices'
   | 'smart-clean'
   | 'duplicates'
   | 'large-stale'
-  | 'guardrails';
+  | 'guardrails'
+  | 'settings';
 
 export type VisualizerLayout = 'dual' | 'treemap' | 'sunburst';
 

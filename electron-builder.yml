@@ -1,17 +1,45 @@
 appId: com.diskscope.app
 productName: DiskScope
+copyright: Copyright © 2026 Darshana Wishwajith
 directories:
   output: release
+  buildResources: build-assets
 files:
   - dist/**/*
   - dist-server/**/*
-  - electron/**/*
+  - electron/main.cjs
+  - electron/preload.cjs
+  - electron/icon.ico
+  - electron/icon.png
   - package.json
+  - LICENSE
 asarUnpack:
   - dist-server/**/*
 win:
-  target: nsis
+  target:
+    - target: nsis
+      arch:
+        - x64
   icon: electron/icon.ico
+  artifactName: DiskScope-Setup-${version}-${arch}.${ext}
+  publisherName: Darshana Wishwajith
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: DiskScope
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  installerIcon: electron/icon.ico
+  uninstallerIcon: electron/icon.ico
+  installerHeaderIcon: electron/icon.ico
+  installerSidebar: build-assets/installerSidebar.bmp
+  uninstallerSidebar: build-assets/installerSidebar.bmp
+  installerHeader: build-assets/installerHeader.bmp
+  license: LICENSE
 mac:
   icon: electron/icon.png
   target:

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ArenaNode,
   CleanupEngine,
   CleanupJobState,
   CleanupResolution,
@@ -23,6 +24,7 @@ import type {
   TrashEntry,
 } from '../engine/types';
 import { generateCleanupScript, groupNodesBySafety } from '../engine/cleanup';
+import { assessDeletionSafety } from '../engine/safetyEngine';
 import { formatBytes, formatCount, formatDateShort, formatDuration } from '../engine/format';
 
 interface CleanupDrawerProps {
@@ -31,13 +33,16 @@ interface CleanupDrawerProps {
   resolution: CleanupResolution;
   trashHistory: TrashEntry[];
   cleanupJob?: CleanupJobState | null;
+  safetyStrictMode?: boolean;
+  blockHighRiskByDefault?: boolean;
   onClose: () => void;
   onDismissCleanupJob?: () => void;
   onRescan?: () => void;
+  onInspectNode?: (node: ArenaNode) => void;
   onRemoveFromQueue: (id: number) => void;
   onRemoveGroupFromQueue: (ids: number[]) => void;
   onClearQueue: () => void;
-  onExecuteCleanup: (mode: DeleteMode) => void;
+  onExecuteCleanup: (mode: DeleteMode, allowHighRisk?: boolean) => void;
   onRestoreEntry: (entryId: string) => void;
 }
 
@@ -108,9 +113,12 @@ export function CleanupDrawer({
   resolution,
   trashHistory,
   cleanupJob = null,
+  safetyStrictMode = true,
+  blockHighRiskByDefault = true,
   onClose,
   onDismissCleanupJob,
   onRescan,
+  onInspectNode,
   onRemoveFromQueue,
   onRemoveGroupFromQueue,
   onClearQueue,
@@ -119,6 +127,7 @@ export function CleanupDrawer({
 }: CleanupDrawerProps) {
   const [mode, setMode] = useState<DeleteMode>('trash');
   const [confirming, setConfirming] = useState(false);
+  const [overrideHighRisk, setOverrideHighRisk] = useState(false);
   const [previewMode, setPreviewMode] = useState<'grouped' | 'separate'>('grouped');
 
   const isCleaning = cleanupJob?.phase === 'cleaning';
@@ -132,6 +141,28 @@ export function CleanupDrawer({
         .filter((n): n is NonNullable<typeof n> => Boolean(n)),
     [resolution.effectiveIds, volume],
   );
+
+  const safetyAudit = useMemo(() => {
+    const blocked: Array<{ node: ArenaNode; title: string }> = [];
+    const highRisk: Array<{ node: ArenaNode; title: string }> = [];
+    for (const node of effectiveNodes) {
+      const check = assessDeletionSafety(node.path, volume.os, {
+        isDir: node.isDir,
+        strictMode: safetyStrictMode,
+      });
+      if (check.verdict === 'blocked') {
+        blocked.push({ node, title: check.title });
+      } else if (check.verdict === 'high-risk') {
+        highRisk.push({ node, title: check.title });
+      }
+    }
+    return { blocked, highRisk };
+  }, [effectiveNodes, volume.os, safetyStrictMode]);
+
+  const needsHighRiskOverride =
+    blockHighRiskByDefault && safetyAudit.highRisk.length > 0 && !overrideHighRisk;
+  const allTargetsBlocked =
+    effectiveNodes.length > 0 && safetyAudit.blocked.length === effectiveNodes.length;
 
   const groupedPreview = useMemo(
     () => groupNodesBySafety(effectiveNodes),
@@ -708,10 +739,21 @@ export function CleanupDrawer({
                                     {node.path}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
                                     {formatBytes(node.size)}
                                   </span>
+                                  {onInspectNode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onInspectNode(node)}
+                                      title={`Inspect ${node.name} impact`}
+                                      aria-label={`Inspect ${node.name}`}
+                                      className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                    >
+                                      <Sparkles className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => onRemoveFromQueue(node.id)}
@@ -755,10 +797,21 @@ export function CleanupDrawer({
                               {node.path}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
                               {formatBytes(node.size)}
                             </span>
+                            {onInspectNode && (
+                              <button
+                                type="button"
+                                onClick={() => onInspectNode(node)}
+                                title={`Inspect ${node.name} impact`}
+                                aria-label={`Inspect ${node.name}`}
+                                className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onRemoveFromQueue(node.id)}
@@ -862,6 +915,56 @@ export function CleanupDrawer({
                   </button>
                 </div>
 
+                {safetyAudit.blocked.length > 0 && (
+                  <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold">
+                        Safety Engine blocked {safetyAudit.blocked.length} critical item
+                        {safetyAudit.blocked.length === 1 ? '' : 's'}
+                      </div>
+                      <p className="mt-0.5 text-[11px] opacity-90">
+                        {safetyAudit.blocked
+                          .slice(0, 2)
+                          .map((b) => `${b.node.name} (${b.title})`)
+                          .join(', ')}
+                        {safetyAudit.blocked.length > 2
+                          ? ` and ${safetyAudit.blocked.length - 2} more`
+                          : ''}
+                        . These cannot be deleted even if forced.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {safetyAudit.highRisk.length > 0 && blockHighRiskByDefault && (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={overrideHighRisk}
+                      onChange={(e) => {
+                        setOverrideHighRisk(e.target.checked);
+                        setConfirming(false);
+                      }}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span className="min-w-0 text-[11px] leading-snug">
+                      <strong className="font-semibold">
+                        {safetyAudit.highRisk.length} high-risk item
+                        {safetyAudit.highRisk.length === 1 ? '' : 's'} detected:
+                      </strong>{' '}
+                      {safetyAudit.highRisk
+                        .slice(0, 2)
+                        .map((h) => h.node.name)
+                        .join(', ')}
+                      {safetyAudit.highRisk.length > 2
+                        ? ` and ${safetyAudit.highRisk.length - 2} more`
+                        : ''}
+                      . Check to confirm you understand software may lose data or fail to launch.
+                    </span>
+                  </label>
+                )}
+
                 {mode === 'permanent' && confirming && (
                   <div className="flex items-start gap-2 text-[12px] text-red-700 dark:text-red-400">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -885,11 +988,13 @@ export function CleanupDrawer({
                   {confirming ? (
                     <button
                       type="button"
+                      disabled={allTargetsBlocked || needsHighRiskOverride}
                       onClick={() => {
-                        onExecuteCleanup(mode);
+                        onExecuteCleanup(mode, overrideHighRisk);
                         setConfirming(false);
+                        setOverrideHighRisk(false);
                       }}
-                      className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-medium text-white whitespace-nowrap shrink-0 transition-transform active:scale-[0.98] ${
+                      className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-medium text-white whitespace-nowrap shrink-0 transition-transform active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
                         mode === 'permanent'
                           ? 'bg-red-600 hover:bg-red-700'
                           : 'bg-emerald-600 hover:bg-emerald-700'
@@ -903,11 +1008,16 @@ export function CleanupDrawer({
                   ) : (
                     <button
                       type="button"
+                      disabled={allTargetsBlocked || needsHighRiskOverride}
                       onClick={() => setConfirming(true)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0 transition-transform active:scale-[0.98] dark:bg-blue-500 dark:hover:bg-blue-600"
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 whitespace-nowrap shrink-0 transition-transform active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed dark:bg-blue-500 dark:hover:bg-blue-600"
                     >
                       <span>
-                        {isLocalBrowserScan ? 'Remove from View' : 'Review & Execute'} ({formatBytes(resolution.totalReclaimBytes)})
+                        {allTargetsBlocked
+                          ? 'Blocked by Safety Engine'
+                          : isLocalBrowserScan
+                            ? `Remove from View (${formatBytes(resolution.totalReclaimBytes)})`
+                            : `Review & Execute (${formatBytes(resolution.totalReclaimBytes)})`}
                       </span>
                     </button>
                   )}
