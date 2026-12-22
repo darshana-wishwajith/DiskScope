@@ -2,10 +2,13 @@ import { useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  RefreshCw,
+  RotateCcw,
   Shield,
   Sparkles,
   Trash2,
@@ -13,10 +16,10 @@ import {
   Zap,
   AlertTriangle,
 } from 'lucide-react';
-import type { AiConnectionTestResult, AiMode, AppSettings } from '../engine/types';
+import type { AiConnectionTestResult, AiMode, AppSettings, AppUpdateState } from '../engine/types';
 import { SAFETY_RULES } from '../engine/safetyEngine';
 import { GUARDRAIL_RULES } from '../engine/guardrails';
-import { formatDateShort } from '../engine/format';
+import { formatBytes, formatDateShort } from '../engine/format';
 
 interface SettingsViewProps {
   settings: AppSettings | null;
@@ -30,6 +33,11 @@ interface SettingsViewProps {
   }) => Promise<AppSettings>;
   onTestAi: () => Promise<AiConnectionTestResult>;
   onOpenGuardrails: () => void;
+  updateState: AppUpdateState | null;
+  isDesktopApp: boolean;
+  onCheckUpdates: () => void;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -71,6 +79,11 @@ export function SettingsView({
   onUpdateSettings,
   onTestAi,
   onOpenGuardrails,
+  updateState,
+  isDesktopApp,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
 }: SettingsViewProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -450,6 +463,149 @@ export function SettingsView({
             </button>
           </div>
         </div>
+      </section>
+
+      {/* Software Updates (Desktop Auto-Updater) */}
+      <section className="rounded-lg border border-zinc-200 bg-white px-5 py-5 space-y-4 dark:border-zinc-800 dark:bg-[#13161B]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Software Updates
+            </h2>
+          </div>
+          <span className="font-mono text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+            v{updateState?.currentVersion ?? window.diskscopeDesktop?.version ?? '1.1.0'} ·{' '}
+            {isDesktopApp ? 'GitHub Releases' : 'Browser Preview'}
+          </span>
+        </div>
+
+        {!isDesktopApp ? (
+          <p className="text-[12px] text-zinc-600 dark:text-zinc-400">
+            Automatic updates run inside the installed DiskScope Windows desktop app. It checks GitHub Releases on launch and supports one-click download and restart to install.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 text-[12px] text-zinc-600 dark:text-zinc-400">
+                {updateState?.status === 'checking' && (
+                  <span className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Checking GitHub Releases for updates…
+                  </span>
+                )}
+                {updateState?.status === 'not-available' && (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    You are on the latest version (v{updateState.currentVersion}).
+                  </span>
+                )}
+                {updateState?.status === 'available' && (
+                  <span className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
+                    <Download className="h-3.5 w-3.5" />
+                    Version <strong className="font-mono">v{updateState.latestVersion}</strong> is ready to download.
+                  </span>
+                )}
+                {updateState?.status === 'downloading' && (
+                  <span className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Downloading v{updateState.latestVersion}…{' '}
+                    <span className="font-mono tabular-nums">
+                      {Math.round(updateState.progress?.percent ?? 0)}%
+                      {updateState.progress && updateState.progress.total > 0
+                        ? ` (${formatBytes(updateState.progress.transferred)} / ${formatBytes(updateState.progress.total)})`
+                        : ''}
+                    </span>
+                  </span>
+                )}
+                {updateState?.status === 'downloaded' && (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Version <strong className="font-mono">v{updateState.latestVersion}</strong> is downloaded. Restart to apply the update.
+                  </span>
+                )}
+                {updateState?.status === 'dev-mode' && (
+                  <span>
+                    Running in development mode. Auto-update checks activate automatically in the packaged Windows installer.
+                  </span>
+                )}
+                {updateState?.status === 'error' && (
+                  <span className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{updateState.error || 'Could not check for updates.'}</span>
+                  </span>
+                )}
+                {(!updateState || updateState.status === 'idle') && (
+                  <span>
+                    DiskScope checks GitHub Releases automatically shortly after launch and lets you download and install updates in one click.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {updateState?.status === 'available' && (
+                  <button
+                    type="button"
+                    onClick={onDownloadUpdate}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-[12px] font-medium text-white hover:bg-blue-700 whitespace-nowrap dark:bg-blue-500 dark:hover:bg-blue-600"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Download v{updateState.latestVersion}</span>
+                  </button>
+                )}
+
+                {updateState?.status === 'downloaded' && (
+                  <button
+                    type="button"
+                    onClick={onInstallUpdate}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-[12px] font-medium text-white hover:bg-emerald-700 whitespace-nowrap dark:bg-emerald-500 dark:hover:bg-emerald-600"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Restart &amp; Install</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
+                  onClick={onCheckUpdates}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-[12px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${updateState?.status === 'checking' ? 'animate-spin' : ''}`}
+                  />
+                  <span>Check for Updates</span>
+                </button>
+              </div>
+            </div>
+
+            {updateState?.status === 'downloading' && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-blue-600 transition-all duration-150 dark:bg-blue-500"
+                  style={{ width: `${Math.max(3, Math.round(updateState.progress?.percent ?? 0))}%` }}
+                />
+              </div>
+            )}
+
+            {updateState?.releaseNotes && (
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                <div className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  Release Notes · v{updateState.latestVersion}
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  {updateState.releaseNotes}
+                </pre>
+              </div>
+            )}
+
+            {updateState?.lastCheckedAt && (
+              <p className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                Last checked {formatDateShort(updateState.lastCheckedAt)}
+              </p>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

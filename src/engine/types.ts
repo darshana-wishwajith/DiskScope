@@ -396,6 +396,54 @@ export interface AiConnectionTestResult {
   error?: string;
 }
 
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+  | 'dev-mode';
+
+export interface AppUpdateProgress {
+  percent: number;
+  transferred: number;
+  total: number;
+  bytesPerSecond: number;
+}
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  releaseDate: string | null;
+  progress: AppUpdateProgress | null;
+  lastCheckedAt: number | null;
+  error: string | null;
+  packaged: boolean;
+}
+
+export interface DiskScopeDesktopBridge {
+  isElectron: true;
+  platform: string;
+  version: string;
+  updater?: {
+    getState: () => Promise<AppUpdateState>;
+    checkForUpdates: () => Promise<AppUpdateState>;
+    downloadUpdate: () => Promise<AppUpdateState>;
+    installUpdate: () => Promise<boolean>;
+    onStateChange: (callback: (state: AppUpdateState) => void) => () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    diskscopeDesktop?: DiskScopeDesktopBridge;
+  }
+}
+
 export type WorkspaceTab =
   | 'analyzer'
   | 'devices'

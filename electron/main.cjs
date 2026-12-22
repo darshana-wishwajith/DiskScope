@@ -1,14 +1,311 @@
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
+
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
 
 let mainWindow = null;
 let embeddedServer = null;
 let devServerChild = null;
 let isQuitting = false;
 let activeAppOrigin = null;
+let updaterInitialized = false;
+let startupUpdateTimer = null;
+let downloadInFlight = false;
+let checkInFlight = false;
+
+const updaterState = {
+  status: 'idle',
+  currentVersion: app.getVersion(),
+  latestVersion: null,
+  releaseNotes: null,
+  releaseDate: null,
+  progress: null,
+  lastCheckedAt: null,
+  error: null,
+  packaged: app.isPackaged,
+};
+
+function sanitizeReleaseNotes(notes) {
+  if (!notes) return null;
+  const raw = Array.isArray(notes)
+    ? notes
+        .map((entry) => {
+          if (typeof entry === 'string') return entry;
+          if (entry && typeof entry.note === 'string') {
+            return entry.version ? `${entry.version}: ${entry.note}` : entry.note;
+          }
+          return '';
+        })
+        .filter(Boolean)
+        .join('\n\n')
+    : String(notes);
+
+  const stripped = raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return stripped ? stripped.slice(0, 4000) : null;
+}
+
+function getUpdaterSnapshot() {
+  return {
+    ...updaterState,
+    currentVersion: app.getVersion(),
+    packaged: app.isPackaged,
+    progress: updaterState.progress ? { ...updaterState.progress } : null,
+  };
+}
+
+function broadcastUpdaterState(patch = {}) {
+  Object.assign(updaterState, patch);
+  const snapshot = getUpdaterSnapshot();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('diskscope:updater:status', snapshot);
+  }
+  return snapshot;
+}
+
+function isTrustedIpcSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  if (!activeAppOrigin) return true;
+  try {
+    const senderUrl = event.senderFrame?.url || event.sender.getURL();
+    if (!senderUrl) return false;
+    return new URL(senderUrl).origin === activeAppOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function formatUpdaterError(err) {
+  const message = err?.message ? String(err.message) : String(err || 'Unknown update error');
+  if (/app-update\.yml/i.test(message) || /ENOENT.*app-update/i.test(message)) {
+    return 'Auto-update feed is not configured yet. Ensure publish.owner/repo is set in electron-builder.yml (or package.json repository) and rebuild the installer.';
+  }
+  if (/404|Cannot find latest\.yml/i.test(message)) {
+    return 'No published update metadata (latest.yml) was found on GitHub Releases yet.';
+  }
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ERR_INTERNET_DISCONNECTED/i.test(message)) {
+    return 'Could not reach GitHub Releases. Check your internet connection and try again.';
+  }
+  return message.split('\n')[0].slice(0, 260);
+}
+
+function hasUpdateConfigFile() {
+  if (!app.isPackaged) return false;
+  try {
+    const ymlPath = path.join(process.resourcesPath, 'app-update.yml');
+    return fs.existsSync(ymlPath);
+  } catch {
+    return false;
+  }
+}
+
+function initAutoUpdater() {
+  if (updaterInitialized) return;
+  updaterInitialized = true;
+
+  ipcMain.handle('diskscope:updater:get-state', (event) => {
+    if (!isTrustedIpcSender(event)) return getUpdaterSnapshot();
+    return getUpdaterSnapshot();
+  });
+
+  ipcMain.handle('diskscope:updater:check', async (event) => {
+    if (!isTrustedIpcSender(event)) return getUpdaterSnapshot();
+    return checkForAppUpdates({ manual: true });
+  });
+
+  ipcMain.handle('diskscope:updater:download', async (event) => {
+    if (!isTrustedIpcSender(event)) return getUpdaterSnapshot();
+    return downloadAppUpdate();
+  });
+
+  ipcMain.handle('diskscope:updater:install', async (event) => {
+    if (!isTrustedIpcSender(event)) return false;
+    if (!autoUpdater || updaterState.status !== 'downloaded') return false;
+    isQuitting = true;
+    await shutdownBackend();
+    setImmediate(() => {
+      try {
+        autoUpdater.quitAndInstall(false, true);
+      } catch (err) {
+        isQuitting = false;
+        broadcastUpdaterState({
+          status: 'error',
+          error: formatUpdaterError(err),
+        });
+      }
+    });
+    return true;
+  });
+
+  if (!autoUpdater) {
+    broadcastUpdaterState({
+      status: 'dev-mode',
+      error: 'Updater module is unavailable in this runtime.',
+    });
+    return;
+  }
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.logger = null;
+
+  autoUpdater.on('checking-for-update', () => {
+    broadcastUpdaterState({
+      status: 'checking',
+      error: null,
+      progress: null,
+    });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    checkInFlight = false;
+    broadcastUpdaterState({
+      status: 'available',
+      latestVersion: info?.version || null,
+      releaseNotes: sanitizeReleaseNotes(info?.releaseNotes),
+      releaseDate: info?.releaseDate ? String(info.releaseDate) : null,
+      progress: null,
+      lastCheckedAt: Date.now(),
+      error: null,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    checkInFlight = false;
+    broadcastUpdaterState({
+      status: 'not-available',
+      latestVersion: info?.version || app.getVersion(),
+      releaseNotes: null,
+      releaseDate: null,
+      progress: null,
+      lastCheckedAt: Date.now(),
+      error: null,
+    });
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    broadcastUpdaterState({
+      status: 'downloading',
+      progress: {
+        percent: Math.max(0, Math.min(100, Number(progressObj?.percent) || 0)),
+        transferred: Number(progressObj?.transferred) || 0,
+        total: Number(progressObj?.total) || 0,
+        bytesPerSecond: Number(progressObj?.bytesPerSecond) || 0,
+      },
+      error: null,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    downloadInFlight = false;
+    broadcastUpdaterState({
+      status: 'downloaded',
+      latestVersion: info?.version || updaterState.latestVersion,
+      releaseNotes: sanitizeReleaseNotes(info?.releaseNotes) || updaterState.releaseNotes,
+      releaseDate: info?.releaseDate ? String(info.releaseDate) : updaterState.releaseDate,
+      progress: updaterState.progress
+        ? { ...updaterState.progress, percent: 100 }
+        : { percent: 100, transferred: 0, total: 0, bytesPerSecond: 0 },
+      error: null,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    checkInFlight = false;
+    downloadInFlight = false;
+    broadcastUpdaterState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      error: formatUpdaterError(err),
+    });
+  });
+
+  if (!app.isPackaged) {
+    broadcastUpdaterState({ status: 'dev-mode' });
+  }
+}
+
+async function checkForAppUpdates({ manual = false } = {}) {
+  if (checkInFlight || downloadInFlight) return getUpdaterSnapshot();
+  if (!autoUpdater || !app.isPackaged) {
+    return broadcastUpdaterState({
+      status: 'dev-mode',
+      lastCheckedAt: Date.now(),
+      error: manual ? 'Auto-updates are active only in the installed DiskScope desktop app.' : null,
+    });
+  }
+  if (!hasUpdateConfigFile()) {
+    return broadcastUpdaterState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      error:
+        'Auto-update feed is not configured yet. Add your GitHub owner/repo in electron-builder.yml (publish section) and rebuild the installer.',
+    });
+  }
+
+  checkInFlight = true;
+  broadcastUpdaterState({ status: 'checking', error: null });
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (err) {
+    if (manual || updaterState.status === 'checking') {
+      broadcastUpdaterState({
+        status: 'error',
+        lastCheckedAt: Date.now(),
+        error: formatUpdaterError(err),
+      });
+    }
+  } finally {
+    checkInFlight = false;
+  }
+  return getUpdaterSnapshot();
+}
+
+async function downloadAppUpdate() {
+  if (downloadInFlight) return getUpdaterSnapshot();
+  if (!autoUpdater || !app.isPackaged || updaterState.status !== 'available') {
+    return getUpdaterSnapshot();
+  }
+  downloadInFlight = true;
+  broadcastUpdaterState({
+    status: 'downloading',
+    error: null,
+    progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 },
+  });
+  try {
+    await autoUpdater.downloadUpdate();
+  } catch (err) {
+    broadcastUpdaterState({
+      status: 'error',
+      error: formatUpdaterError(err),
+    });
+  } finally {
+    downloadInFlight = false;
+  }
+  return getUpdaterSnapshot();
+}
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -157,6 +454,12 @@ async function createMainWindow() {
     activeAppOrigin = new URL(appUrl).origin;
     if (!mainWindow || mainWindow.isDestroyed()) return;
     await mainWindow.loadURL(appUrl);
+
+    if (app.isPackaged && hasUpdateConfigFile() && !startupUpdateTimer) {
+      startupUpdateTimer = setTimeout(() => {
+        void checkForAppUpdates({ manual: false });
+      }, 8000);
+    }
   } catch (err) {
     dialog.showErrorBox(
       'DiskScope Failed to Start',
@@ -167,6 +470,10 @@ async function createMainWindow() {
 }
 
 async function shutdownBackend() {
+  if (startupUpdateTimer) {
+    clearTimeout(startupUpdateTimer);
+    startupUpdateTimer = null;
+  }
   if (embeddedServer) {
     const s = embeddedServer;
     embeddedServer = null;
@@ -192,6 +499,7 @@ app.whenReady().then(() => {
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.diskscope.app');
   }
+  initAutoUpdater();
   void createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -214,3 +522,4 @@ app.on('window-all-closed', () => {
     app.quit();
   }
 });
+

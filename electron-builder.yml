@@ -50,3 +50,7 @@ linux:
   icon: electron/icon.png
   target: [AppImage, deb]
   category: Utility
+publish:
+  - provider: github
+    releaseType: release
+    vPrefixedTagName: true

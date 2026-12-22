@@ -33,6 +33,7 @@ import {
   CATEGORY_META,
   type AiMode,
   type AppSettings,
+  type AppUpdateState,
   type ArenaNode,
   type CleanupEngine,
   type CleanupItemLog,
@@ -88,6 +89,7 @@ import { DevicesView } from './components/DevicesView';
 import { CleanupDrawer } from './components/CleanupDrawer';
 import { SettingsView } from './components/SettingsView';
 import { FileInspectorDrawer } from './components/FileInspectorDrawer';
+import { UpdateBanner } from './components/UpdateBanner';
 import { ThroughputChart, type ThroughputPoint } from './components/TelemetryCharts';
 
 interface ToastMessage {
@@ -172,6 +174,56 @@ export default function App() {
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [inspectedNode, setInspectedNode] = useState<ArenaNode | null>(null);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateState | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    const updater = window.diskscopeDesktop?.updater;
+    if (!updater) return;
+    let active = true;
+    void updater
+      .getState()
+      .then((state) => {
+        if (active && state) setAppUpdate(state);
+      })
+      .catch(() => {});
+    const unsubscribe = updater.onStateChange((state) => {
+      if (active && state) setAppUpdate(state);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleCheckForUpdates = useCallback(() => {
+    const updater = window.diskscopeDesktop?.updater;
+    if (!updater) return;
+    setDismissedUpdateVersion(null);
+    void updater
+      .checkForUpdates()
+      .then((state) => {
+        if (state) setAppUpdate(state);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleDownloadUpdate = useCallback(() => {
+    const updater = window.diskscopeDesktop?.updater;
+    if (!updater) return;
+    void updater
+      .downloadUpdate()
+      .then((state) => {
+        if (state) setAppUpdate(state);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleInstallUpdate = useCallback(() => {
+    const updater = window.diskscopeDesktop?.updater;
+    if (!updater) return;
+    void updater.installUpdate().catch(() => {});
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -1562,6 +1614,15 @@ export default function App() {
           </div>
         )}
 
+        <UpdateBanner
+          updateState={appUpdate}
+          dismissedVersion={dismissedUpdateVersion}
+          onDismiss={setDismissedUpdateVersion}
+          onDownload={handleDownloadUpdate}
+          onInstall={handleInstallUpdate}
+          onOpenSettings={() => setActiveTab('settings')}
+        />
+
         {/* Scrollable Workspace Viewport */}
         <main className="flex-1 overflow-y-auto px-4 py-5 lg:px-6">
           <div className="mx-auto max-w-[1440px] space-y-5">
@@ -1593,6 +1654,11 @@ export default function App() {
                 }}
                 onTestAi={() => testAiConnection()}
                 onOpenGuardrails={() => setActiveTab('guardrails')}
+                updateState={appUpdate}
+                isDesktopApp={Boolean(window.diskscopeDesktop?.isElectron)}
+                onCheckUpdates={handleCheckForUpdates}
+                onDownloadUpdate={handleDownloadUpdate}
+                onInstallUpdate={handleInstallUpdate}
               />
             )}
 
