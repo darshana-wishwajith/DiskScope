@@ -22,7 +22,6 @@ win:
         - x64
   icon: electron/icon.ico
   artifactName: DiskScope-Setup-${version}-${arch}.${ext}
-  publisherName: Darshana Wishwajith
 nsis:
   oneClick: false
   perMachine: false
