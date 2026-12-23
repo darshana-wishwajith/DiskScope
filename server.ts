@@ -2494,10 +2494,28 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
   ]);
 
   app.get('/api/scan/stream', async (req: Request, res: Response) => {
-    const requestedPath = String(req.query.path || process.cwd());
-    const maxNodes = Math.min(250_000, Math.max(1000, Number(req.query.maxNodes) || 100_000));
-    const rootPath = path.resolve(requestedPath);
+    const rawRequested = String(req.query.path || process.cwd()).trim();
+    const unquoted =
+      (rawRequested.startsWith('"') && rawRequested.endsWith('"') && rawRequested.length >= 2) ||
+      (rawRequested.startsWith("'") && rawRequested.endsWith("'") && rawRequested.length >= 2)
+        ? rawRequested.slice(1, -1).trim()
+        : rawRequested;
     const hostOs = getHostOS();
+    let expandedPath = unquoted;
+    if (expandedPath === '~' || expandedPath.startsWith('~/') || expandedPath.startsWith('~\\')) {
+      expandedPath = path.join(os.homedir(), expandedPath.slice(1));
+    }
+    if (hostOs === 'windows') {
+      expandedPath = expandedPath.replace(/%([A-Za-z_][A-Za-z0-9_]*)%/g, (full, key: string) => {
+        const val = process.env[key];
+        return val ? val : full;
+      });
+      if (/^[a-zA-Z]:$/.test(expandedPath)) {
+        expandedPath = `${expandedPath}\\`;
+      }
+    }
+    const maxNodes = Math.min(250_000, Math.max(1000, Number(req.query.maxNodes) || 100_000));
+    const rootPath = path.resolve(expandedPath || process.cwd());
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -2545,9 +2563,11 @@ export async function startDiskScopeServer(options: StartServerOptions = {}) {
       let matchedDevice: StorageDeviceInfo | undefined;
       let matchedFs = hostOs === 'macos' ? 'APFS' : hostOs === 'windows' ? 'NTFS' : 'ext4';
       let longestMount = -1;
+      const rootCompare = hostOs === 'windows' ? rootPath.toLowerCase() : rootPath;
       for (const dev of devSnapshot.devices) {
         for (const l of dev.logicalDrives) {
-          if (rootPath.startsWith(l.mountPath) && l.mountPath.length > longestMount) {
+          const mountCompare = hostOs === 'windows' ? l.mountPath.toLowerCase() : l.mountPath;
+          if (rootCompare.startsWith(mountCompare) && l.mountPath.length > longestMount) {
             longestMount = l.mountPath.length;
             matchedDevice = dev;
             matchedFs = l.fileSystem;

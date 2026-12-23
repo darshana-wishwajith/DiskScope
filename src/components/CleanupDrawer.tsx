@@ -3,6 +3,8 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Layers,
   List,
@@ -128,7 +130,8 @@ export function CleanupDrawer({
   const [mode, setMode] = useState<DeleteMode>('trash');
   const [confirming, setConfirming] = useState(false);
   const [overrideHighRisk, setOverrideHighRisk] = useState(false);
-  const [previewMode, setPreviewMode] = useState<'grouped' | 'separate'>('grouped');
+  const [previewMode, setPreviewMode] = useState<'grouped' | 'separate' | 'flagged'>('grouped');
+  const [expandedAlert, setExpandedAlert] = useState<'none' | 'blocked' | 'high-risk'>('none');
 
   const isCleaning = cleanupJob?.phase === 'cleaning';
   const isComplete = cleanupJob?.phase === 'complete';
@@ -143,21 +146,54 @@ export function CleanupDrawer({
   );
 
   const safetyAudit = useMemo(() => {
-    const blocked: Array<{ node: ArenaNode; title: string }> = [];
-    const highRisk: Array<{ node: ArenaNode; title: string }> = [];
+    const blocked: Array<{ node: ArenaNode; title: string; reason: string }> = [];
+    const highRisk: Array<{ node: ArenaNode; title: string; reason: string }> = [];
+    const byId = new Map<number, { verdict: 'blocked' | 'high-risk'; title: string; reason: string }>();
     for (const node of effectiveNodes) {
       const check = assessDeletionSafety(node.path, volume.os, {
         isDir: node.isDir,
         strictMode: safetyStrictMode,
       });
       if (check.verdict === 'blocked') {
-        blocked.push({ node, title: check.title });
+        blocked.push({ node, title: check.title, reason: check.reason });
+        byId.set(node.id, { verdict: 'blocked', title: check.title, reason: check.reason });
       } else if (check.verdict === 'high-risk') {
-        highRisk.push({ node, title: check.title });
+        highRisk.push({ node, title: check.title, reason: check.reason });
+        byId.set(node.id, { verdict: 'high-risk', title: check.title, reason: check.reason });
       }
     }
-    return { blocked, highRisk };
+    return { blocked, highRisk, byId };
   }, [effectiveNodes, volume.os, safetyStrictMode]);
+
+  const flaggedCount = safetyAudit.blocked.length + safetyAudit.highRisk.length;
+  const highRiskKey = useMemo(
+    () => safetyAudit.highRisk.map((h) => h.node.id).sort((a, b) => a - b).join(','),
+    [safetyAudit.highRisk],
+  );
+
+  useEffect(() => {
+    setOverrideHighRisk(false);
+    setConfirming(false);
+  }, [highRiskKey]);
+
+  useEffect(() => {
+    if (previewMode === 'flagged' && flaggedCount === 0) {
+      setPreviewMode('grouped');
+    }
+    if (expandedAlert === 'blocked' && safetyAudit.blocked.length === 0) {
+      setExpandedAlert('none');
+    } else if (expandedAlert === 'high-risk' && safetyAudit.highRisk.length === 0) {
+      setExpandedAlert('none');
+    }
+  }, [flaggedCount, previewMode, expandedAlert, safetyAudit.blocked.length, safetyAudit.highRisk.length]);
+
+  const flaggedItems = useMemo(
+    () => [
+      ...safetyAudit.blocked.map((item) => ({ ...item, verdict: 'blocked' as const })),
+      ...safetyAudit.highRisk.map((item) => ({ ...item, verdict: 'high-risk' as const })),
+    ],
+    [safetyAudit.blocked, safetyAudit.highRisk],
+  );
 
   const needsHighRiskOverride =
     blockHighRiskByDefault && safetyAudit.highRisk.length > 0 && !overrideHighRisk;
@@ -679,6 +715,20 @@ export function CleanupDrawer({
                           <List className="h-3 w-3" />
                           <span>Separate</span>
                         </button>
+                        {flaggedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('flagged')}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                              previewMode === 'flagged'
+                                ? 'bg-amber-100 text-amber-900 shadow-sm dark:bg-amber-950/80 dark:text-amber-200'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            <span>Flagged ({flaggedCount})</span>
+                          </button>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -693,7 +743,68 @@ export function CleanupDrawer({
                     </div>
                   </div>
 
-                  {previewMode === 'grouped' ? (
+                  {previewMode === 'flagged' ? (
+                    <div className="divide-y divide-zinc-100 overflow-hidden rounded-lg border border-amber-200/80 dark:divide-zinc-800 dark:border-amber-900/50">
+                      {flaggedItems.map((entry) => (
+                        <div
+                          key={entry.node.id}
+                          className="flex items-start justify-between gap-3 bg-white px-3 py-2.5 text-[12px] dark:bg-zinc-950/40"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                {entry.node.name}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  entry.verdict === 'blocked'
+                                    ? 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                }`}
+                              >
+                                {entry.verdict === 'blocked' ? 'Blocked' : 'High-risk'}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 break-all font-mono text-[10px] text-zinc-600 dark:text-zinc-400">
+                              {entry.node.path}
+                            </div>
+                            <div className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                                {entry.title}:
+                              </span>{' '}
+                              {entry.reason}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="mr-1 font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
+                              {formatBytes(entry.node.size)}
+                            </span>
+                            {onInspectNode && (
+                              <button
+                                type="button"
+                                onClick={() => onInspectNode(entry.node)}
+                                title={`Inspect ${entry.node.name} impact`}
+                                aria-label={`Inspect ${entry.node.name}`}
+                                className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onRemoveFromQueue(entry.node.id)}
+                              title={`Remove ${entry.node.name} from queue`}
+                              aria-label={`Remove ${entry.node.name} from queue`}
+                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : previewMode === 'grouped' ? (
                     <div className="space-y-3">
                       {groupedPreview.map((group) => (
                         <div
@@ -726,103 +837,146 @@ export function CleanupDrawer({
                             </button>
                           </div>
                           <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                            {group.items.map((node) => (
-                              <div
-                                key={node.id}
-                                className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
-                                    {node.name}
+                            {group.items.map((node) => {
+                              const flag = safetyAudit.byId.get(node.id);
+                              return (
+                                <div
+                                  key={node.id}
+                                  className={`flex items-center justify-between gap-3 px-3 py-2 text-[12px] ${
+                                    flag?.verdict === 'blocked'
+                                      ? 'bg-red-50/50 dark:bg-red-950/20'
+                                      : flag?.verdict === 'high-risk'
+                                        ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                                        : ''
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                        {node.name}
+                                      </span>
+                                      {flag && (
+                                        <span
+                                          className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                            flag.verdict === 'blocked'
+                                              ? 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300'
+                                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                          }`}
+                                        >
+                                          {flag.verdict === 'blocked' ? 'Blocked' : 'High-risk'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                                      {node.path}
+                                    </div>
                                   </div>
-                                  <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
-                                    {node.path}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
-                                    {formatBytes(node.size)}
-                                  </span>
-                                  {onInspectNode && (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
+                                      {formatBytes(node.size)}
+                                    </span>
+                                    {onInspectNode && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onInspectNode(node)}
+                                        title={`Inspect ${node.name} impact`}
+                                        aria-label={`Inspect ${node.name}`}
+                                        className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                      >
+                                        <Sparkles className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      onClick={() => onInspectNode(node)}
-                                      title={`Inspect ${node.name} impact`}
-                                      aria-label={`Inspect ${node.name}`}
-                                      className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                      onClick={() => onRemoveFromQueue(node.id)}
+                                      aria-label={`Remove ${node.name} from queue`}
+                                      className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                                     >
-                                      <Sparkles className="h-3.5 w-3.5" />
+                                      <X className="h-3.5 w-3.5" />
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => onRemoveFromQueue(node.id)}
-                                    aria-label={`Remove ${node.name} from queue`}
-                                    className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
                     </div>
                   ) : (
                     <div className="divide-y divide-zinc-100 overflow-hidden rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-                      {effectiveNodes.map((node) => (
-                        <div
-                          key={node.id}
-                          className="flex items-center justify-between gap-3 px-3 py-2.5 text-[12px]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
-                                {node.name}
-                              </span>
-                              <span
-                                className={`shrink-0 text-[11px] ${
-                                  node.safety === 'safe'
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : node.safety === 'caution'
-                                      ? 'text-amber-700 dark:text-amber-400'
-                                      : 'text-zinc-500 dark:text-zinc-400'
-                                }`}
-                              >
-                                {node.safety === 'safe' ? 'Safe' : node.safety === 'caution' ? 'Review' : 'User'}
-                              </span>
+                      {effectiveNodes.map((node) => {
+                        const flag = safetyAudit.byId.get(node.id);
+                        return (
+                          <div
+                            key={node.id}
+                            className={`flex items-center justify-between gap-3 px-3 py-2.5 text-[12px] ${
+                              flag?.verdict === 'blocked'
+                                ? 'bg-red-50/50 dark:bg-red-950/20'
+                                : flag?.verdict === 'high-risk'
+                                  ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                                  : ''
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                  {node.name}
+                                </span>
+                                {flag ? (
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                      flag.verdict === 'blocked'
+                                        ? 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300'
+                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {flag.verdict === 'blocked' ? 'Blocked' : 'High-risk'}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`shrink-0 text-[11px] ${
+                                      node.safety === 'safe'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : node.safety === 'caution'
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-zinc-500 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    {node.safety === 'safe' ? 'Safe' : node.safety === 'caution' ? 'Review' : 'User'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {node.path}
+                              </div>
                             </div>
-                            <div className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                              {node.path}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
-                              {formatBytes(node.size)}
-                            </span>
-                            {onInspectNode && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100 tabular-nums">
+                                {formatBytes(node.size)}
+                              </span>
+                              {onInspectNode && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectNode(node)}
+                                  title={`Inspect ${node.name} impact`}
+                                  aria-label={`Inspect ${node.name}`}
+                                  className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => onInspectNode(node)}
-                                title={`Inspect ${node.name} impact`}
-                                aria-label={`Inspect ${node.name}`}
-                                className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:text-blue-400 dark:hover:bg-blue-950/40 dark:hover:text-blue-300"
+                                onClick={() => onRemoveFromQueue(node.id)}
+                                aria-label={`Remove ${node.name} from queue`}
+                                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                               >
-                                <Sparkles className="h-3.5 w-3.5" />
+                                <X className="h-3.5 w-3.5" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onRemoveFromQueue(node.id)}
-                              aria-label={`Remove ${node.name} from queue`}
-                              className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -916,53 +1070,216 @@ export function CleanupDrawer({
                 </div>
 
                 {safetyAudit.blocked.length > 0 && (
-                  <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-semibold">
-                        Safety Engine blocked {safetyAudit.blocked.length} critical item
-                        {safetyAudit.blocked.length === 1 ? '' : 's'}
+                  <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    <div className="flex items-start gap-2 px-3 py-2">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold">
+                          Safety Engine blocked {safetyAudit.blocked.length} critical item
+                          {safetyAudit.blocked.length === 1 ? '' : 's'}
+                        </div>
+                        <p className="mt-0.5 text-[11px] opacity-90">
+                          {safetyAudit.blocked
+                            .slice(0, 2)
+                            .map((b) => `${b.node.name} (${b.title})`)
+                            .join(', ')}
+                          {safetyAudit.blocked.length > 2
+                            ? ` and ${safetyAudit.blocked.length - 2} more`
+                            : ''}
+                          . These cannot be deleted even if forced.
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAlert((curr) => (curr === 'blocked' ? 'none' : 'blocked'))
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-red-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-white dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:hover:bg-red-900/60"
+                          >
+                            {expandedAlert === 'blocked' ? (
+                              <ChevronUp className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                            <span>{expandedAlert === 'blocked' ? 'Hide files' : 'Review files'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRemoveGroupFromQueue(safetyAudit.blocked.map((b) => b.node.id))
+                            }
+                            className="rounded px-2 py-0.5 text-[11px] font-semibold text-red-700 underline underline-offset-2 hover:text-red-900 dark:text-red-300 dark:hover:text-red-100"
+                          >
+                            Remove blocked
+                          </button>
+                        </div>
                       </div>
-                      <p className="mt-0.5 text-[11px] opacity-90">
-                        {safetyAudit.blocked
-                          .slice(0, 2)
-                          .map((b) => `${b.node.name} (${b.title})`)
-                          .join(', ')}
-                        {safetyAudit.blocked.length > 2
-                          ? ` and ${safetyAudit.blocked.length - 2} more`
-                          : ''}
-                        . These cannot be deleted even if forced.
-                      </p>
                     </div>
+
+                    {expandedAlert === 'blocked' && (
+                      <div className="max-h-40 divide-y divide-red-200/70 overflow-y-auto border-t border-red-200/80 bg-white/70 dark:divide-red-900/50 dark:border-red-900/60 dark:bg-zinc-950/50">
+                        {safetyAudit.blocked.map((b) => (
+                          <div
+                            key={b.node.id}
+                            className="flex items-start justify-between gap-2 px-3 py-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {b.node.name}
+                                </span>
+                                <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                                  {formatBytes(b.node.size)}
+                                </span>
+                              </div>
+                              <div className="break-all font-mono text-[10px] text-zinc-600 dark:text-zinc-400">
+                                {b.node.path}
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-red-700 dark:text-red-300">
+                                {b.title} — {b.reason}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {onInspectNode && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectNode(b.node)}
+                                  title={`Inspect ${b.node.name}`}
+                                  aria-label={`Inspect ${b.node.name}`}
+                                  className="rounded p-1 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onRemoveFromQueue(b.node.id)}
+                                title={`Remove ${b.node.name} from queue`}
+                                aria-label={`Remove ${b.node.name} from queue`}
+                                className="rounded p-1 text-red-600 hover:bg-red-100 dark:text-red-400 dark:hover:bg-red-900/50"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {safetyAudit.highRisk.length > 0 && blockHighRiskByDefault && (
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
-                    <input
-                      type="checkbox"
-                      checked={overrideHighRisk}
-                      onChange={(e) => {
-                        setOverrideHighRisk(e.target.checked);
-                        setConfirming(false);
-                      }}
-                      className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
-                    />
-                    <span className="min-w-0 text-[11px] leading-snug">
-                      <strong className="font-semibold">
-                        {safetyAudit.highRisk.length} high-risk item
-                        {safetyAudit.highRisk.length === 1 ? '' : 's'} detected:
-                      </strong>{' '}
-                      {safetyAudit.highRisk
-                        .slice(0, 2)
-                        .map((h) => h.node.name)
-                        .join(', ')}
-                      {safetyAudit.highRisk.length > 2
-                        ? ` and ${safetyAudit.highRisk.length - 2} more`
-                        : ''}
-                      . Check to confirm you understand software may lose data or fail to launch.
-                    </span>
-                  </label>
+                  <div className="overflow-hidden rounded-lg border border-amber-200 bg-amber-50 text-[12px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                    <div className="px-3 py-2 space-y-2">
+                      <label className="flex cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={overrideHighRisk}
+                          onChange={(e) => {
+                            setOverrideHighRisk(e.target.checked);
+                            setConfirming(false);
+                          }}
+                          className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span className="min-w-0 text-[11px] leading-snug">
+                          <strong className="font-semibold">
+                            {safetyAudit.highRisk.length} high-risk item
+                            {safetyAudit.highRisk.length === 1 ? '' : 's'} detected:
+                          </strong>{' '}
+                          {safetyAudit.highRisk
+                            .slice(0, 2)
+                            .map((h) => h.node.name)
+                            .join(', ')}
+                          {safetyAudit.highRisk.length > 2
+                            ? ` and ${safetyAudit.highRisk.length - 2} more`
+                            : ''}
+                          . Review below or remove them before cleaning.
+                        </span>
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2 pl-6">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedAlert((curr) =>
+                              curr === 'high-risk' ? 'none' : 'high-risk',
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-white dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
+                        >
+                          {expandedAlert === 'high-risk' ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                          <span>
+                            {expandedAlert === 'high-risk' ? 'Hide files' : 'Review files'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveGroupFromQueue(safetyAudit.highRisk.map((h) => h.node.id));
+                            setOverrideHighRisk(false);
+                          }}
+                          className="rounded px-2 py-0.5 text-[11px] font-semibold text-amber-900 underline underline-offset-2 hover:text-red-700 dark:text-amber-200 dark:hover:text-red-300"
+                        >
+                          Remove high-risk ({safetyAudit.highRisk.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {expandedAlert === 'high-risk' && (
+                      <div className="max-h-44 divide-y divide-amber-200/70 overflow-y-auto border-t border-amber-200/80 bg-white/75 dark:divide-amber-900/50 dark:border-amber-900/60 dark:bg-zinc-950/50">
+                        {safetyAudit.highRisk.map((h) => (
+                          <div
+                            key={h.node.id}
+                            className="flex items-start justify-between gap-2 px-3 py-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {h.node.name}
+                                </span>
+                                <span className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                                  {formatBytes(h.node.size)}
+                                </span>
+                              </div>
+                              <div className="break-all font-mono text-[10px] text-zinc-600 dark:text-zinc-400">
+                                {h.node.path}
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-amber-800 dark:text-amber-300">
+                                {h.title} — {h.reason}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {onInspectNode && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectNode(h.node)}
+                                  title={`Inspect ${h.node.name} impact`}
+                                  aria-label={`Inspect ${h.node.name}`}
+                                  className="rounded p-1 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onRemoveFromQueue(h.node.id)}
+                                title={`Remove ${h.node.name} from queue`}
+                                aria-label={`Remove ${h.node.name} from queue`}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[10px] font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {mode === 'permanent' && confirming && (

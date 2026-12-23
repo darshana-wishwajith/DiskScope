@@ -429,6 +429,7 @@ export interface DiskScopeDesktopBridge {
   isElectron: true;
   platform: string;
   version: string;
+  pickFolder?: () => Promise<string | null>;
   updater?: {
     getState: () => Promise<AppUpdateState>;
     checkForUpdates: () => Promise<AppUpdateState>;

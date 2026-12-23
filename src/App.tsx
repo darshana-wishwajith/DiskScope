@@ -133,6 +133,20 @@ function normalizePathKey(rawPath: string, hostOs: OperatingSystem): string {
   return hostOs === 'windows' ? norm.toLowerCase() : norm;
 }
 
+function normalizeScanInputPath(rawPath: string): string {
+  let cleaned = rawPath.trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (/^[a-zA-Z]:$/.test(cleaned)) {
+    cleaned = `${cleaned}\\`;
+  }
+  return cleaned;
+}
+
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDark);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -413,7 +427,6 @@ export default function App() {
                   setFolderId(partial.rootId);
                   setNavHistory([partial.rootId]);
                   setNavIndex(0);
-                  setCustomPath(partial.mountPath);
                 } else {
                   setFolderId((curr) => (partial.nodes.has(curr) ? curr : partial.rootId));
                 }
@@ -647,6 +660,23 @@ export default function App() {
 
   const handleScanLocalFolder = async () => {
     setMobileNavOpen(false);
+    // In Electron desktop mode, use the native OS folder dialog so real absolute paths,
+    // streaming low-resource scanning, AI/Offline inspection, and Recycle Bin cleanup all work.
+    if (window.diskscopeDesktop?.isElectron && typeof window.diskscopeDesktop.pickFolder === 'function') {
+      try {
+        const pickedPath = await window.diskscopeDesktop.pickFolder();
+        if (!pickedPath) return;
+        const normalized = normalizeScanInputPath(pickedPath);
+        if (!normalized) return;
+        setCustomPath(normalized);
+        setActiveTab('analyzer');
+        await startLiveScan(normalized);
+        return;
+      } catch (err) {
+        setScanError((err as Error).message || 'Could not open native folder picker.');
+        return;
+      }
+    }
     if (supportsDirectoryPicker()) {
       try {
         scanAbortRef.current?.abort();
@@ -1108,8 +1138,10 @@ export default function App() {
   };
 
   const handleSelectDevicePath = (mountPath: string) => {
+    const cleaned = normalizeScanInputPath(mountPath);
+    if (!cleaned) return;
     setActiveTab('analyzer');
-    void startLiveScan(mountPath);
+    void startLiveScan(cleaned);
   };
 
   const navItems: Array<{
@@ -1416,7 +1448,8 @@ export default function App() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (customPath.trim()) handleSelectDevicePath(customPath.trim());
+                const cleaned = normalizeScanInputPath(customPath);
+                if (cleaned) handleSelectDevicePath(cleaned);
               }}
               className="mt-2 flex items-center gap-1"
             >
@@ -1424,12 +1457,17 @@ export default function App() {
                 type="text"
                 value={customPath}
                 onChange={(e) => setCustomPath(e.target.value)}
-                placeholder="Path (e.g. /tmp)"
+                placeholder={
+                  window.diskscopeDesktop?.platform === 'win32'
+                    ? 'e.g. C:\\Users\\name\\Downloads'
+                    : 'Path (e.g. /tmp)'
+                }
+                aria-label="Custom folder path to scan"
                 className="min-w-0 flex-1 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
               />
               <button
                 type="submit"
-                disabled={scanning || !customPath.trim()}
+                disabled={scanning || !normalizeScanInputPath(customPath)}
                 className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 Scan

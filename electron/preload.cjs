@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('diskscopeDesktop', {
   isElectron: true,
   platform: process.platform,
   version: '1.1.0',
+  pickFolder: () => ipcRenderer.invoke('diskscope:dialog:pick-folder'),
   updater: {
     getState: () => ipcRenderer.invoke('diskscope:updater:get-state'),
     checkForUpdates: () => ipcRenderer.invoke('diskscope:updater:check'),

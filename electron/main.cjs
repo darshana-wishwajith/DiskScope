@@ -2,6 +2,8 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 let autoUpdater = null;
@@ -20,6 +22,14 @@ let updaterInitialized = false;
 let startupUpdateTimer = null;
 let downloadInFlight = false;
 let checkInFlight = false;
+let pendingFallbackUpdate = null;
+
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
 
 const updaterState = {
   status: 'idle',
@@ -101,7 +111,7 @@ function formatUpdaterError(err) {
     return 'Auto-update feed is not configured yet. Ensure publish.owner/repo is set in electron-builder.yml (or package.json repository) and rebuild the installer.';
   }
   if (/404|Cannot find latest\.yml/i.test(message)) {
-    return 'No published update metadata (latest.yml) was found on GitHub Releases yet.';
+    return 'No published Windows installer release was found on GitHub Releases yet.';
   }
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ERR_INTERNET_DISCONNECTED/i.test(message)) {
     return 'Could not reach GitHub Releases. Check your internet connection and try again.';
@@ -119,9 +129,270 @@ function hasUpdateConfigFile() {
   }
 }
 
+function readGitHubRepoFromUpdateConfig() {
+  try {
+    const ymlPath = path.join(process.resourcesPath, 'app-update.yml');
+    if (!fs.existsSync(ymlPath)) return null;
+    const raw = fs.readFileSync(ymlPath, 'utf8');
+    const ownerMatch = raw.match(/^\s*owner:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*$/m);
+    const repoMatch = raw.match(/^\s*repo:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*$/m);
+    if (!ownerMatch || !repoMatch) return null;
+    return { owner: ownerMatch[1], repo: repoMatch[1] };
+  } catch {
+    return null;
+  }
+}
+
+function compareSemver(a, b) {
+  const parse = (v) =>
+    String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function isAllowedGitHubHttpsUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && ALLOWED_GITHUB_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function fetchGitHubJson(url, redirectsLeft = 3) {
+  return new Promise((resolve, reject) => {
+    if (!isAllowedGitHubHttpsUrl(url)) {
+      reject(new Error('Blocked non-GitHub update URL.'));
+      return;
+    }
+    const req = https.get(
+      url,
+      {
+        headers: {
+          'User-Agent': `DiskScope/${app.getVersion()}`,
+          Accept: 'application/vnd.github+json',
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          fetchGitHubJson(nextUrl, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`GitHub Releases returned HTTP ${status}`));
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 2 * 1024 * 1024) {
+            req.destroy(new Error('GitHub release metadata response too large.'));
+          }
+        });
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(body));
+          } catch {
+            reject(new Error('Invalid JSON received from GitHub Releases.'));
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('GitHub Releases request timed out.')));
+  });
+}
+
+function downloadGitHubAsset(url, destPath, expectedSize, expectedSha256, onProgress, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    if (!isAllowedGitHubHttpsUrl(url)) {
+      reject(new Error('Blocked non-GitHub installer download URL.'));
+      return;
+    }
+    const req = https.get(
+      url,
+      {
+        headers: {
+          'User-Agent': `DiskScope/${app.getVersion()}`,
+          Accept: 'application/octet-stream',
+        },
+        timeout: 30000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          downloadGitHubAsset(nextUrl, destPath, expectedSize, expectedSha256, onProgress, redirectsLeft - 1).then(
+            resolve,
+            reject,
+          );
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Installer download failed with HTTP ${status}`));
+          return;
+        }
+
+        const total = Number(res.headers['content-length']) || Number(expectedSize) || 0;
+        const hash = crypto.createHash('sha256');
+        const out = fs.createWriteStream(destPath);
+        let transferred = 0;
+        const startedAt = Date.now();
+        let lastEmit = 0;
+
+        res.on('data', (chunk) => {
+          transferred += chunk.length;
+          hash.update(chunk);
+          const now = Date.now();
+          if (now - lastEmit >= 120 || (total > 0 && transferred >= total)) {
+            lastEmit = now;
+            const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+            onProgress({
+              percent: total > 0 ? Math.min(100, (transferred / total) * 100) : 0,
+              transferred,
+              total,
+              bytesPerSecond: transferred / elapsedSec,
+            });
+          }
+        });
+
+        out.on('error', (err) => {
+          res.destroy();
+          fs.unlink(destPath, () => {});
+          reject(err);
+        });
+
+        res.on('error', (err) => {
+          out.destroy();
+          fs.unlink(destPath, () => {});
+          reject(err);
+        });
+
+        out.on('finish', () => {
+          out.close(() => {
+            if (transferred < 1024 * 1024) {
+              fs.unlink(destPath, () => {});
+              reject(new Error('Downloaded installer appears incomplete.'));
+              return;
+            }
+            if (expectedSize > 0 && transferred !== expectedSize) {
+              fs.unlink(destPath, () => {});
+              reject(new Error('Downloaded installer size mismatch.'));
+              return;
+            }
+            const actualDigest = hash.digest('hex').toLowerCase();
+            if (expectedSha256 && actualDigest !== expectedSha256.toLowerCase()) {
+              fs.unlink(destPath, () => {});
+              reject(new Error('Downloaded installer checksum verification failed.'));
+              return;
+            }
+            try {
+              const fd = fs.openSync(destPath, 'r');
+              const magic = Buffer.alloc(2);
+              fs.readSync(fd, magic, 0, 2, 0);
+              fs.closeSync(fd);
+              if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+                fs.unlink(destPath, () => {});
+                reject(new Error('Downloaded file is not a valid Windows executable.'));
+                return;
+              }
+            } catch (e) {
+              fs.unlink(destPath, () => {});
+              reject(e);
+              return;
+            }
+            resolve({ destPath, transferred });
+          });
+        });
+
+        res.pipe(out);
+      },
+    );
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('Installer download timed out.')));
+  });
+}
+
+async function checkSingleExeFallback() {
+  const repoInfo = readGitHubRepoFromUpdateConfig();
+  if (!repoInfo) {
+    throw new Error('Auto-update repository is not configured in app-update.yml.');
+  }
+  const apiUrl = `https://api.github.com/repos/${repoInfo.owner}/${repoInfo.repo}/releases/latest`;
+  const release = await fetchGitHubJson(apiUrl);
+  if (!release || release.draft || release.prerelease || !release.tag_name) {
+    return { available: false, version: app.getVersion() };
+  }
+  const remoteVersion = String(release.tag_name).replace(/^v/i, '').trim();
+  if (compareSemver(remoteVersion, app.getVersion()) <= 0) {
+    pendingFallbackUpdate = null;
+    return { available: false, version: remoteVersion };
+  }
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const exeAsset =
+    assets.find((a) => /^DiskScope-Setup-.*\.exe$/i.test(String(a?.name || ''))) ||
+    assets.find((a) => /\.exe$/i.test(String(a?.name || '')) && !/blockmap/i.test(String(a?.name || '')));
+  if (!exeAsset || !isAllowedGitHubHttpsUrl(String(exeAsset.browser_download_url || ''))) {
+    throw new Error('Latest GitHub Release does not contain a downloadable Windows .exe installer.');
+  }
+
+  let sha256 = null;
+  if (typeof exeAsset.digest === 'string' && exeAsset.digest.toLowerCase().startsWith('sha256:')) {
+    sha256 = exeAsset.digest.slice(7).trim();
+  }
+
+  pendingFallbackUpdate = {
+    mode: 'github-exe',
+    version: remoteVersion,
+    downloadUrl: String(exeAsset.browser_download_url),
+    fileName: path.basename(String(exeAsset.name || `DiskScope-Setup-${remoteVersion}.exe`)),
+    size: Number(exeAsset.size) || 0,
+    sha256,
+    installerPath: null,
+  };
+
+  return {
+    available: true,
+    version: remoteVersion,
+    releaseNotes: sanitizeReleaseNotes(release.body),
+    releaseDate: release.published_at ? String(release.published_at) : null,
+  };
+}
+
 function initAutoUpdater() {
   if (updaterInitialized) return;
   updaterInitialized = true;
+
+  ipcMain.handle('diskscope:dialog:pick-folder', async (event) => {
+    if (!isTrustedIpcSender(event)) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select folder to scan',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
+  });
 
   ipcMain.handle('diskscope:updater:get-state', (event) => {
     if (!isTrustedIpcSender(event)) return getUpdaterSnapshot();
@@ -140,7 +411,31 @@ function initAutoUpdater() {
 
   ipcMain.handle('diskscope:updater:install', async (event) => {
     if (!isTrustedIpcSender(event)) return false;
-    if (!autoUpdater || updaterState.status !== 'downloaded') return false;
+    if (updaterState.status !== 'downloaded') return false;
+
+    if (pendingFallbackUpdate?.mode === 'github-exe' && pendingFallbackUpdate.installerPath) {
+      const installerPath = pendingFallbackUpdate.installerPath;
+      isQuitting = true;
+      await shutdownBackend();
+      try {
+        const child = spawn(installerPath, ['--updated'], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+        setTimeout(() => app.quit(), 250);
+        return true;
+      } catch (err) {
+        isQuitting = false;
+        broadcastUpdaterState({
+          status: 'error',
+          error: formatUpdaterError(err),
+        });
+        return false;
+      }
+    }
+
+    if (!autoUpdater) return false;
     isQuitting = true;
     await shutdownBackend();
     setImmediate(() => {
@@ -159,8 +454,8 @@ function initAutoUpdater() {
 
   if (!autoUpdater) {
     broadcastUpdaterState({
-      status: 'dev-mode',
-      error: 'Updater module is unavailable in this runtime.',
+      status: app.isPackaged ? 'idle' : 'dev-mode',
+      error: null,
     });
     return;
   }
@@ -181,6 +476,7 @@ function initAutoUpdater() {
 
   autoUpdater.on('update-available', (info) => {
     checkInFlight = false;
+    pendingFallbackUpdate = null;
     broadcastUpdaterState({
       status: 'available',
       latestVersion: info?.version || null,
@@ -194,6 +490,7 @@ function initAutoUpdater() {
 
   autoUpdater.on('update-not-available', (info) => {
     checkInFlight = false;
+    pendingFallbackUpdate = null;
     broadcastUpdaterState({
       status: 'not-available',
       latestVersion: info?.version || app.getVersion(),
@@ -232,14 +529,11 @@ function initAutoUpdater() {
     });
   });
 
-  autoUpdater.on('error', (err) => {
+  autoUpdater.on('error', () => {
+    // Handled explicitly inside checkForAppUpdates/downloadAppUpdate so we can
+    // fall back cleanly to single-EXE GitHub Releases when latest.yml is absent.
     checkInFlight = false;
     downloadInFlight = false;
-    broadcastUpdaterState({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      error: formatUpdaterError(err),
-    });
   });
 
   if (!app.isPackaged) {
@@ -249,7 +543,7 @@ function initAutoUpdater() {
 
 async function checkForAppUpdates({ manual = false } = {}) {
   if (checkInFlight || downloadInFlight) return getUpdaterSnapshot();
-  if (!autoUpdater || !app.isPackaged) {
+  if (!app.isPackaged) {
     return broadcastUpdaterState({
       status: 'dev-mode',
       lastCheckedAt: Date.now(),
@@ -266,9 +560,45 @@ async function checkForAppUpdates({ manual = false } = {}) {
   }
 
   checkInFlight = true;
+  pendingFallbackUpdate = null;
   broadcastUpdaterState({ status: 'checking', error: null });
   try {
-    await autoUpdater.checkForUpdates();
+    if (autoUpdater) {
+      try {
+        await autoUpdater.checkForUpdates();
+        return getUpdaterSnapshot();
+      } catch (primaryErr) {
+        const msg = String(primaryErr?.message || primaryErr || '');
+        const missingMetadata = /404|latest\.yml|Cannot find/i.test(msg);
+        if (!missingMetadata) {
+          throw primaryErr;
+        }
+      }
+    }
+
+    // Single-EXE GitHub Releases fallback: works even when only the .exe was uploaded.
+    const fb = await checkSingleExeFallback();
+    if (fb.available) {
+      broadcastUpdaterState({
+        status: 'available',
+        latestVersion: fb.version,
+        releaseNotes: fb.releaseNotes,
+        releaseDate: fb.releaseDate,
+        progress: null,
+        lastCheckedAt: Date.now(),
+        error: null,
+      });
+    } else {
+      broadcastUpdaterState({
+        status: 'not-available',
+        latestVersion: fb.version,
+        releaseNotes: null,
+        releaseDate: null,
+        progress: null,
+        lastCheckedAt: Date.now(),
+        error: null,
+      });
+    }
   } catch (err) {
     if (manual || updaterState.status === 'checking') {
       broadcastUpdaterState({
@@ -285,7 +615,7 @@ async function checkForAppUpdates({ manual = false } = {}) {
 
 async function downloadAppUpdate() {
   if (downloadInFlight) return getUpdaterSnapshot();
-  if (!autoUpdater || !app.isPackaged || updaterState.status !== 'available') {
+  if (!app.isPackaged || updaterState.status !== 'available') {
     return getUpdaterSnapshot();
   }
   downloadInFlight = true;
@@ -295,6 +625,35 @@ async function downloadAppUpdate() {
     progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 },
   });
   try {
+    if (pendingFallbackUpdate?.mode === 'github-exe') {
+      const safeName = pendingFallbackUpdate.fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+      const destPath = path.join(app.getPath('temp'), safeName);
+      const result = await downloadGitHubAsset(
+        pendingFallbackUpdate.downloadUrl,
+        destPath,
+        pendingFallbackUpdate.size,
+        pendingFallbackUpdate.sha256,
+        (progress) => {
+          broadcastUpdaterState({ status: 'downloading', progress, error: null });
+        },
+      );
+      pendingFallbackUpdate.installerPath = result.destPath;
+      broadcastUpdaterState({
+        status: 'downloaded',
+        progress: {
+          percent: 100,
+          transferred: result.transferred,
+          total: result.transferred,
+          bytesPerSecond: 0,
+        },
+        error: null,
+      });
+      return getUpdaterSnapshot();
+    }
+
+    if (!autoUpdater) {
+      throw new Error('Updater module is unavailable.');
+    }
     await autoUpdater.downloadUpdate();
   } catch (err) {
     broadcastUpdaterState({
