@@ -475,7 +475,7 @@ export function SettingsView({
             </h2>
           </div>
           <span className="font-mono text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-            v{updateState?.currentVersion ?? window.diskscopeDesktop?.version ?? '1.1.0'} ·{' '}
+            v{updateState?.currentVersion ?? window.diskscopeDesktop?.version ?? '1.2.0'} ·{' '}
             {isDesktopApp ? 'GitHub Releases' : 'Browser Preview'}
           </span>
         </div>

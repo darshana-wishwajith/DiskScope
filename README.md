@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-2563EB?style=flat-square" alt="Version 1.1.0" />
+  <img src="https://img.shields.io/badge/version-1.2.0-2563EB?style=flat-square" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20macOS%20%7C%20Linux-475569?style=flat-square" alt="Cross-platform" />
   <img src="https://img.shields.io/badge/electron-desktop%20app-0EA5E9?style=flat-square" alt="Electron Desktop" />
@@ -83,13 +83,16 @@ DiskScope is engineered to run smoothly on any modern Windows machine, including
 - **30+ Safety Engine rules + dynamic inspection** — blocks core OS dirs, registry hives, Windows Installer / Package Cache, DPAPI/Crypto stores, kernel drivers (`.sys`), macOS Keychains/LaunchDaemons, Linux dpkg/apt/rpm/systemd, Git internals, SSH/GPG private keys, symlink targets pointing at protected paths, and core runtime libraries (`vcruntime*.dll`, `msvcp*.dll`, `app.asar`, etc.).
 - **Dual AI + Offline Analyzer** — Auto mode uses Gemini AI (`gemini-helium`) when a valid key and internet connection work, automatically falling back to the deterministic local software knowledge base on timeout, offline state, or invalid key.
 - **Professional Windows Setup Installer** — custom app icon, wizard sidebar banner, header banner, license screen, install-directory picker, Desktop & Start Menu shortcuts, and single-instance protection.
+- **Built-in Auto-Updates** — checks GitHub Releases automatically on launch, shows an in-app update banner with live download progress and release notes, and works with either a single `DiskScope-Setup-<version>-x64.exe` upload or optional `latest.yml` + `.blockmap` delta metadata.
+- **High-Risk & Blocked Review UI** — expandable review lists inside the Cleanup Queue show exact paths, rule titles, and reasons with per-item **Inspect** / **Remove** and one-click **Remove high-risk / Remove blocked** actions.
+- **Native Folder Picker & Normalized Custom Paths** — desktop **Scan Local Folder** opens the native OS dialog directly, while pasted paths handle quotes, `~`, Windows env vars (`%TEMP%`), and bare drive letters (`D:` → `D:\`).
 - **Light & Dark Themes** — crisp technical UI matched to desktop lighting preferences.
 
 ---
 
 ## Installation (Windows Setup)
 
-1. Download the latest **`DiskScope-Setup-1.1.0-x64.exe`** from the [Releases](../../releases) page.
+1. Download the latest **`DiskScope-Setup-1.2.0-x64.exe`** from the [Releases](../../releases) page.
 2. Run the setup wizard:
    - Review the MIT license
    - Choose your preferred installation folder (default: per-user `LocalAppData\Programs\DiskScope` — no forced admin prompt)
@@ -132,7 +135,7 @@ The installer is preconfigured in `electron-builder.yml` with custom icon (`elec
 ```bash
 npm run desktop:win
 ```
-Output: `release/DiskScope-Setup-1.1.0-x64.exe`.
+Output: `release/DiskScope-Setup-1.2.0-x64.exe`.
 
 For unpacked testing without building the installer:
 ```bash

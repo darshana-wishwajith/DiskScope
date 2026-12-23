@@ -35,7 +35,7 @@ Confirm all tests pass and no local secrets (`.env`, API keys, `~/.diskscope/set
    ```bash
    npm run desktop:win
    ```
-3. Verify the generated installer in `release/DiskScope-Setup-1.1.0-x64.exe`.
+3. Verify the generated installer in `release/DiskScope-Setup-1.2.0-x64.exe`.
 4. Test installing, launching, scanning a folder, inspecting a file (Offline + Auto modes), cleaning a disposable temp file to the Recycle Bin, and uninstalling cleanly.
 
 ## 4. Publish on GitHub Releases (with Auto-Updates)
@@ -46,13 +46,13 @@ DiskScope uses `electron-updater` configured in `electron-builder.yml` (`publish
 2. Bump `version` in `package.json` and `electron/preload.cjs`, and update `CHANGELOG.md`.
 3. Build the Windows installer (`npm run desktop:win`). `electron-builder` embeds `resources/app-update.yml` inside the app and outputs the update metadata files in `release/`.
 4. Commit and push to your GitHub repository.
-5. Create a **published** GitHub Release with a matching `v`-prefixed tag (e.g. `v1.1.0`, `v1.2.0`):
+5. Create a **published** GitHub Release with a matching `v`-prefixed tag (e.g. `v1.2.0`):
    - Paste release notes summarizing features, fixes, and minimum Windows requirements (shown in-app when users receive the update).
    - Upload **`release/DiskScope-Setup-<version>-x64.exe`** — this single binary is all users ever download, and DiskScope's built-in GitHub Releases updater automatically detects and installs updates directly from it.
    - *(Optional, for faster delta updates)* You may also attach `release/DiskScope-Setup-<version>-x64.exe.blockmap` and `release/latest.yml`.
    - *(Optional)* Attach a SHA-256 checksum generated via PowerShell:
      ```powershell
-     Get-FileHash release\DiskScope-Setup-1.1.0-x64.exe -Algorithm SHA256
+     Get-FileHash release\DiskScope-Setup-1.2.0-x64.exe -Algorithm SHA256
      ```
 
 Installed copies of DiskScope automatically check GitHub Releases shortly after startup (and manually from **Settings → Software Updates**). Users are notified when a newer release exists, can download it with live progress, and click **Restart & Install**.

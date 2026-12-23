@@ -18,4 +18,4 @@ npm run electron:start
 ```bash
 npm run desktop:win
 ```
-Output: `release/DiskScope-Setup-1.1.0-x64.exe` (uses `electron/icon.ico`, `build-assets/installerSidebar.bmp`, `build-assets/installerHeader.bmp`, and `LICENSE`).
+Output: `release/DiskScope-Setup-1.2.0-x64.exe` (uses `electron/icon.ico`, `build-assets/installerSidebar.bmp`, `build-assets/installerHeader.bmp`, and `LICENSE`).

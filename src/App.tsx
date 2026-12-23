@@ -1214,7 +1214,7 @@ export default function App() {
               DiskScope
             </span>
             <span className="font-mono text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
-              v1.1.0
+              v1.2.0
             </span>
           </div>
           <button
